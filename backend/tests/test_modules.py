@@ -160,10 +160,81 @@ def test_strategy_comparison():
     assert strategy_names == {"random", "highest_risk_first", "lowest_cost_first", "optimized"}
 
     for s in body["strategies"]:
-        assert "risk_reduction" in s
-        assert "efficiency" in s
+        assert "mean_risk_reduction" in s
+        assert "mean_efficiency" in s
         assert "rank_risk_reduction" in s
 
-    assert "improvement_over_baselines" in body
-    assert "risk_reduction_pct_improvement" in body["improvement_over_baselines"]
+    assert "improvement_over_baselines" in body or "paired_tests" in body
     assert "summary" in body
+
+
+# ---------------------------------------------------------------------------
+# Dataset endpoints
+# ---------------------------------------------------------------------------
+
+def test_dataset_status():
+    response = client.get("/api/datasets/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert "rts_gmlc_available" in body
+    assert "grid2op_case14_available" in body
+
+
+def test_rts_gmlc_graph_loads():
+    response = client.get("/api/datasets/rts-gmlc")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["node_count"] == 73
+    assert body["edge_count"] == 120
+    assert "graph" in body
+    assert len(body["graph"]["nodes"]) == 73
+    # Every node must have the required fields
+    for node in body["graph"]["nodes"]:
+        assert "id" in node
+        assert "capacity" in node
+        assert "demand" in node
+        assert "historical_failure_rate" in node
+
+
+def test_grid2op_case14_graph_loads():
+    response = client.get("/api/datasets/grid2op-case14")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["node_count"] == 14
+    assert body["edge_count"] > 0
+    assert "graph" in body
+
+
+def test_prediction_model_uses_real_data():
+    response = client.get("/api/prediction/model")
+    assert response.status_code == 200
+    body = response.json()
+    assert "RTS-GMLC" in body["data_source"]
+    assert body["training_samples"] > 0
+    assert body["accuracy_ci_95"]["ci_lower_95"] > 0
+    assert "classification_threshold" in body
+
+
+def test_scenario_comparison_has_ilp_flag():
+    payload = {**PAYLOAD, "n_trials": 50}
+    response = client.post("/api/simulation/scenarios", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    # Optimized rows must carry uses_real_ilp=True
+    opt_rows = [s for s in body["scenarios"] if s["recovery_strategy"] == "optimized"]
+    assert all(s["uses_real_ilp"] for s in opt_rows)
+    # improvements block must be present
+    assert "improvements_vs_best_baseline" in body
+
+
+def test_evaluation_paired_tests():
+    response = client.post("/api/evaluation/compare", json=PAYLOAD)
+    assert response.status_code == 200
+    body = response.json()
+    assert "paired_tests" in body
+    assert len(body["paired_tests"]) == 3  # one per baseline
+    for pt in body["paired_tests"]:
+        assert "p_value" in pt
+        assert "optimized_wins" in pt
+        assert "win_rate" in pt
+    assert "verdict" in body["summary"]

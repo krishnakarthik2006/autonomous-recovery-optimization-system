@@ -19,6 +19,7 @@ from .infrastructure import (
 from .optimization import multi_objective_optimize
 from .simulation import run_monte_carlo, run_scenario_comparison
 from .evaluation import evaluate_strategies
+from .data_ingestion import load_rts_gmlc, load_grid2op_case14, dataset_status
 
 Base.metadata.create_all(bind=engine)
 
@@ -492,3 +493,89 @@ def compare_strategies(request: AnalysisRequest):
         risk_scores=risk_scores,
         budget=request.budget,
     )
+
+
+# ---------------------------------------------------------------------------
+# Dataset endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/datasets/status")
+def get_dataset_status():
+    """Check which real-world datasets are available on disk."""
+    return dataset_status()
+
+
+@app.get("/api/datasets/rts-gmlc")
+def get_rts_gmlc_graph():
+    """
+    Load the RTS-GMLC 73-bus power system as a graph-ready payload.
+    Returns nodes and edges in the same format accepted by all /api/* endpoints.
+    """
+    try:
+        data = load_rts_gmlc()
+        return {
+            "source": "RTS-GMLC",
+            "node_count": len(data["nodes"]),
+            "edge_count": len(data["edges"]),
+            "metadata": {
+                k: v for k, v in data["metadata"].items()
+                if k not in ("buses", "branches", "generators", "bus_generator_map")
+            },
+            "graph": {
+                "nodes": [{
+                    "id": n["id"],
+                    "capacity": n["capacity"],
+                    "demand": n["demand"],
+                    "recovery_priority": n["recovery_priority"],
+                    "recovery_time": n["recovery_time"],
+                    "resource_units": n["resource_units"],
+                    "historical_failure_rate": n["historical_failure_rate"],
+                    "avg_response_time_norm": n["avg_response_time_norm"],
+                    "error_rate_norm": n["error_rate_norm"],
+                } for n in data["nodes"]],
+                "edges": [{
+                    "source": e["source"],
+                    "target": e["target"],
+                    "capacity": e["capacity"],
+                    "cost": e["cost"],
+                } for e in data["edges"]],
+            },
+        }
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/api/datasets/grid2op-case14")
+def get_grid2op_case14_graph():
+    """
+    Load the Grid2Op IEEE case-14 sandbox as a graph-ready payload.
+    """
+    try:
+        data = load_grid2op_case14()
+        return {
+            "source": "Grid2Op-case14",
+            "node_count": len(data["nodes"]),
+            "edge_count": len(data["edges"]),
+            "metadata": data["metadata"],
+            "graph": {
+                "nodes": [{
+                    "id": n["id"],
+                    "capacity": n["capacity"],
+                    "demand": n["demand"],
+                    "recovery_priority": n["recovery_priority"],
+                    "recovery_time": n["recovery_time"],
+                    "resource_units": n["resource_units"],
+                    "historical_failure_rate": n["historical_failure_rate"],
+                    "avg_response_time_norm": n["avg_response_time_norm"],
+                    "error_rate_norm": n["error_rate_norm"],
+                } for n in data["nodes"]],
+                "edges": [{
+                    "source": e["source"],
+                    "target": e["target"],
+                    "capacity": e["capacity"],
+                    "cost": e["cost"],
+                } for e in data["edges"]],
+            },
+        }
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))

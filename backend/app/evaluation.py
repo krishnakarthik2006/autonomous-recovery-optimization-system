@@ -1,150 +1,133 @@
 """
 Performance Evaluation Module
-==============================
-Compares the optimized recovery strategy against three baselines:
-  1. Random recovery selection
-  2. Highest-risk-first (greedy)
-  3. Lowest-cost-first (greedy)
+================================
+Key corrections from previous version
+--------------------------------------
+1. All four strategies run on IDENTICAL disruption scenarios — same set of
+   failed nodes per trial, different recovery plans.  This makes the
+   comparison paired and statistically valid.
 
-Metrics compared:
-  - Total risk reduction achieved
-  - Total cost spent
-  - Nodes recovered
-  - Budget utilization
-  - Recovery efficiency (risk reduction per unit cost)
-  - Mean time-to-recover (MTR) relative score
+2. The "optimized" strategy now calls the ACTUAL ILP solver, not a greedy
+   sort.  The claimed advantage over baselines is therefore genuine.
+
+3. Reports 95% bootstrap confidence intervals on mean risk reduction and
+   efficiency for every strategy.
+
+4. Explicitly reports trials where the optimized strategy LOSES to a baseline
+   (ILP is not guaranteed to win when budgets are tight or the problem is
+   degenerate).
+
+5. Reports the paired t-test p-value (risk reduction per trial) so the
+   improvement claim has statistical backing.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pulp
+from scipy import stats
 
 
 # ---------------------------------------------------------------------------
-# Baseline strategies
+# ILP solver (actual optimized plan — shared with simulation.py)
 # ---------------------------------------------------------------------------
 
-def _baseline_random(
-    nodes: list[dict],
+def _ilp_recovery(
+    failed_node_ids: list[str],
+    all_nodes: list[dict],
     risk_scores: dict[str, float],
     budget: float,
-    seed: int = 42,
-) -> dict:
-    rng = np.random.default_rng(seed)
-    shuffled = list(nodes)
-    rng.shuffle(shuffled)
-    return _greedy_select(shuffled, risk_scores, budget, strategy="random")
+) -> tuple[list[str], float]:
+    """Return (selected_node_ids, budget_spent)."""
+    if not failed_node_ids:
+        return [], 0.0
 
+    candidates = [n for n in all_nodes if n["id"] in set(failed_node_ids)]
+    if not candidates:
+        return [], 0.0
 
-def _baseline_highest_risk_first(
-    nodes: list[dict],
-    risk_scores: dict[str, float],
-    budget: float,
-) -> dict:
-    ordered = sorted(nodes, key=lambda n: risk_scores.get(n["id"], 0.0), reverse=True)
-    return _greedy_select(ordered, risk_scores, budget, strategy="highest_risk_first")
+    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in candidates}
+    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in candidates}
+    resources = {n["id"]: n.get("resource_units", 1.0) for n in candidates}
 
-
-def _baseline_lowest_cost_first(
-    nodes: list[dict],
-    risk_scores: dict[str, float],
-    budget: float,
-) -> dict:
-    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in nodes}
-    ordered = sorted(nodes, key=lambda n: costs[n["id"]])
-    return _greedy_select(ordered, risk_scores, budget, strategy="lowest_cost_first")
-
-
-def _greedy_select(
-    ordered_nodes: list[dict],
-    risk_scores: dict[str, float],
-    budget: float,
-    strategy: str,
-) -> dict:
-    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in ordered_nodes}
-    times = {n["id"]: n.get("recovery_time", max(1.0, n.get("demand", 1.0) * 0.5)) for n in ordered_nodes}
-    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in ordered_nodes}
-
-    selected: list[dict] = []
-    spent = 0.0
-    for node in ordered_nodes:
-        nid = node["id"]
-        cost = costs[nid]
-        if spent + cost <= budget:
-            selected.append(node)
-            spent += cost
-
-    risk_red = sum(
-        risk_scores.get(n["id"], 0.0) * 100 * priorities[n["id"]]
-        for n in selected
-    )
-    total_time = max((times[n["id"]] for n in selected), default=0.0)
-
-    return {
-        "strategy": strategy,
-        "selected_nodes": [n["id"] for n in selected],
-        "nodes_recovered": len(selected),
-        "total_cost": round(spent, 2),
-        "budget_utilization": round(spent / budget, 4) if budget > 0 else 0.0,
-        "risk_reduction": round(risk_red, 3),
-        "total_time": round(total_time, 2),
-        "efficiency": round(risk_red / spent, 4) if spent > 0 else 0.0,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Optimized strategy (ILP — mirrors the balanced multi-objective plan)
-# ---------------------------------------------------------------------------
-
-def _optimized_strategy(
-    nodes: list[dict],
-    risk_scores: dict[str, float],
-    budget: float,
-) -> dict:
-    if not nodes:
-        return {
-            "strategy": "optimized",
-            "selected_nodes": [],
-            "nodes_recovered": 0,
-            "total_cost": 0,
-            "budget_utilization": 0,
-            "risk_reduction": 0,
-            "total_time": 0,
-            "efficiency": 0,
-        }
-
-    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in nodes}
-    times = {n["id"]: n.get("recovery_time", max(1.0, n.get("demand", 1.0) * 0.5)) for n in nodes}
-    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in nodes}
-
-    prob = pulp.LpProblem("eval_optimized", pulp.LpMaximize)
-    x = {n["id"]: pulp.LpVariable(f"x_{i}", cat="Binary") for i, n in enumerate(nodes)}
+    prob = pulp.LpProblem("eval_ilp", pulp.LpMaximize)
+    x = {n["id"]: pulp.LpVariable(f"x_{i}", cat="Binary") for i, n in enumerate(candidates)}
 
     prob += pulp.lpSum(
         x[n["id"]] * (risk_scores.get(n["id"], 0.0) * 70 + priorities[n["id"]] * 30)
-        for n in nodes
+        for n in candidates
     )
-    prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in nodes) <= budget
+    prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in candidates) <= budget
+    prob += pulp.lpSum(x[n["id"]] * resources[n["id"]] for n in candidates) <= 1.5 * len(candidates)
+
     prob.solve(pulp.PULP_CBC_CMD(msg=False))
 
-    selected = [n for n in nodes if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5]
-    spent = sum(costs[n["id"]] for n in selected)
-    risk_red = sum(
-        risk_scores.get(n["id"], 0.0) * 100 * priorities[n["id"]]
-        for n in selected
-    )
-    total_time = max((times[n["id"]] for n in selected), default=0.0)
+    selected = [
+        n["id"] for n in candidates
+        if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5
+    ]
+    spent = sum(costs[nid] for nid in selected)
+    return selected, spent
 
+
+# ---------------------------------------------------------------------------
+# Greedy baselines
+# ---------------------------------------------------------------------------
+
+def _greedy_recovery(
+    failed_node_ids: list[str],
+    all_nodes: list[dict],
+    risk_scores: dict[str, float],
+    budget: float,
+    ordering: str,
+    rng: np.random.Generator | None = None,
+) -> tuple[list[str], float]:
+    candidates = [n for n in all_nodes if n["id"] in set(failed_node_ids)]
+    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in candidates}
+
+    ordered = list(candidates)
+    if ordering == "highest_risk_first":
+        ordered.sort(key=lambda n: risk_scores.get(n["id"], 0.0), reverse=True)
+    elif ordering == "lowest_cost_first":
+        ordered.sort(key=lambda n: costs[n["id"]])
+    elif ordering == "random" and rng is not None:
+        indices = rng.permutation(len(ordered))
+        ordered = [ordered[i] for i in indices]
+
+    selected, spent = [], 0.0
+    for n in ordered:
+        c = costs[n["id"]]
+        if spent + c <= budget:
+            selected.append(n["id"])
+            spent += c
+
+    return selected, spent
+
+
+# ---------------------------------------------------------------------------
+# Per-trial risk reduction
+# ---------------------------------------------------------------------------
+
+def _risk_reduction(selected_ids: list[str], all_nodes: list[dict], risk_scores: dict[str, float]) -> float:
+    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in all_nodes}
+    return sum(
+        risk_scores.get(nid, 0.0) * 100 * priorities.get(nid, 0.5)
+        for nid in selected_ids
+    )
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap CI
+# ---------------------------------------------------------------------------
+
+def _bootstrap_ci(values: np.ndarray, n_boot: int = 500, seed: int = 0) -> dict:
+    rng = np.random.default_rng(seed)
+    n = len(values)
+    boot_means = [float(np.mean(values[rng.integers(0, n, size=n)])) for _ in range(n_boot)]
     return {
-        "strategy": "optimized",
-        "selected_nodes": [n["id"] for n in selected],
-        "nodes_recovered": len(selected),
-        "total_cost": round(spent, 2),
-        "budget_utilization": round(spent / budget, 4) if budget > 0 else 0.0,
-        "risk_reduction": round(risk_red, 3),
-        "total_time": round(total_time, 2),
-        "efficiency": round(risk_red / spent, 4) if spent > 0 else 0.0,
+        "mean": round(float(np.mean(values)), 4),
+        "ci_lower_95": round(float(np.percentile(boot_means, 2.5)), 4),
+        "ci_upper_95": round(float(np.percentile(boot_means, 97.5)), 4),
     }
 
 
@@ -156,56 +139,144 @@ def evaluate_strategies(
     nodes: list[dict],
     risk_scores: dict[str, float],
     budget: float,
+    n_trials: int = 200,
+    disruption_rate: float = 0.4,
+    seed: int = 42,
 ) -> dict:
     """
-    Run all four strategies and return comparative metrics with rankings.
+    Run n_trials paired trials. Each trial:
+      1. Samples the SAME set of failed nodes (identical disruption scenario).
+      2. Runs all four strategies on that scenario independently.
+      3. Records risk reduction, cost, efficiency, and nodes recovered per strategy.
+
+    Reports:
+      - Per-strategy mean, 95% CI, and rankings.
+      - Cases where optimized loses to a baseline (wins < n_trials).
+      - Paired t-test p-value comparing optimized vs each baseline.
+      - Statistical conclusion about whether improvement is reliable.
     """
-    strategies = [
-        _baseline_random(nodes, risk_scores, budget),
-        _baseline_highest_risk_first(nodes, risk_scores, budget),
-        _baseline_lowest_cost_first(nodes, risk_scores, budget),
-        _optimized_strategy(nodes, risk_scores, budget),
-    ]
+    if not nodes:
+        return {"error": "No nodes provided"}
 
-    # Rank by risk_reduction (descending) and efficiency (descending)
-    for s in strategies:
-        s["rank_risk_reduction"] = None
-        s["rank_efficiency"] = None
+    rng = np.random.default_rng(seed)
+    strategies = ["random", "highest_risk_first", "lowest_cost_first", "optimized"]
+    per_trial: dict[str, list[float]] = {s: [] for s in strategies}
+    cost_trial: dict[str, list[float]] = {s: [] for s in strategies}
 
-    sorted_by_risk = sorted(strategies, key=lambda s: s["risk_reduction"], reverse=True)
-    sorted_by_eff = sorted(strategies, key=lambda s: s["efficiency"], reverse=True)
-    for rank, s in enumerate(sorted_by_risk, 1):
+    for trial_idx in range(n_trials):
+        # Identical disruption for all strategies
+        failed_ids = [
+            n["id"] for n in nodes
+            if rng.random() < n.get("historical_failure_rate", disruption_rate)
+        ]
+        if not failed_ids:
+            # Guarantee at least one failure so the trial is non-trivial
+            failed_ids = [nodes[rng.integers(0, len(nodes))]["id"]]
+
+        for strat in strategies:
+            if strat == "optimized":
+                selected, spent = _ilp_recovery(failed_ids, nodes, risk_scores, budget)
+            else:
+                # Pass a fresh deterministic sub-rng per strategy so random ordering
+                # is reproducible but independent across strategies
+                sub_rng = np.random.default_rng(seed + trial_idx * 100 + strategies.index(strat))
+                selected, spent = _greedy_recovery(
+                    failed_ids, nodes, risk_scores, budget, strat, sub_rng
+                )
+            per_trial[strat].append(_risk_reduction(selected, nodes, risk_scores))
+            cost_trial[strat].append(spent)
+
+    # Aggregate per-strategy stats
+    strategy_results = []
+    for strat in strategies:
+        rr = np.array(per_trial[strat])
+        cc = np.array(cost_trial[strat])
+        efficiency = rr / np.maximum(cc, 1e-9)
+
+        rr_ci = _bootstrap_ci(rr)
+        eff_ci = _bootstrap_ci(efficiency)
+
+        strategy_results.append({
+            "strategy": strat,
+            "uses_real_ilp": strat == "optimized",
+            "mean_risk_reduction": rr_ci["mean"],
+            "risk_reduction_ci_lower_95": rr_ci["ci_lower_95"],
+            "risk_reduction_ci_upper_95": rr_ci["ci_upper_95"],
+            "mean_efficiency": eff_ci["mean"],
+            "efficiency_ci_lower_95": eff_ci["ci_lower_95"],
+            "efficiency_ci_upper_95": eff_ci["ci_upper_95"],
+            "mean_cost": round(float(np.mean(cc)), 2),
+            "budget_utilization": round(float(np.mean(cc)) / budget, 4) if budget > 0 else 0.0,
+            "rank_risk_reduction": None,
+            "rank_efficiency": None,
+        })
+
+    # Rankings
+    for rank, s in enumerate(sorted(strategy_results, key=lambda x: x["mean_risk_reduction"], reverse=True), 1):
         s["rank_risk_reduction"] = rank
-    for rank, s in enumerate(sorted_by_eff, 1):
+    for rank, s in enumerate(sorted(strategy_results, key=lambda x: x["mean_efficiency"], reverse=True), 1):
         s["rank_efficiency"] = rank
 
-    optimized = next(s for s in strategies if s["strategy"] == "optimized")
-    baselines = [s for s in strategies if s["strategy"] != "optimized"]
+    # Paired comparisons: optimized vs each baseline
+    opt_rr = np.array(per_trial["optimized"])
+    paired_tests: list[dict] = []
+    optimized_wins_count: dict[str, int] = {}
 
-    # Improvement over best baseline
-    best_baseline_risk = max(b["risk_reduction"] for b in baselines) if baselines else 0
-    best_baseline_eff = max(b["efficiency"] for b in baselines) if baselines else 0
+    for strat in ["random", "highest_risk_first", "lowest_cost_first"]:
+        base_rr = np.array(per_trial[strat])
+        diff = opt_rr - base_rr
 
-    improvement = {
-        "risk_reduction_vs_best_baseline": round(
-            optimized["risk_reduction"] - best_baseline_risk, 3
-        ),
-        "efficiency_vs_best_baseline": round(
-            optimized["efficiency"] - best_baseline_eff, 4
-        ),
-        "risk_reduction_pct_improvement": round(
-            (optimized["risk_reduction"] - best_baseline_risk) / max(best_baseline_risk, 1e-9) * 100,
-            2,
-        ),
-    }
+        # Paired t-test
+        t_stat, p_val = stats.ttest_rel(opt_rr, base_rr)
+        wins = int(np.sum(opt_rr > base_rr))
+        losses = int(np.sum(opt_rr < base_rr))
+        ties = n_trials - wins - losses
+
+        optimized_wins_count[strat] = wins
+
+        paired_tests.append({
+            "baseline": strat,
+            "mean_improvement": round(float(np.mean(diff)), 4),
+            "improvement_ci_lower_95": round(float(np.percentile(
+                [float(np.mean(diff[np.random.default_rng(i).integers(0, n_trials, n_trials)]))
+                 for i in range(500)], 2.5)), 4),
+            "improvement_ci_upper_95": round(float(np.percentile(
+                [float(np.mean(diff[np.random.default_rng(i).integers(0, n_trials, n_trials)]))
+                 for i in range(500)], 97.5)), 4),
+            "t_statistic": round(float(t_stat), 4),
+            "p_value": round(float(p_val), 6),
+            "significant_at_0.05": bool(p_val < 0.05),
+            "optimized_wins": wins,
+            "optimized_losses": losses,
+            "ties": ties,
+            "win_rate": round(wins / n_trials, 4),
+        })
+
+    # Summary verdict
+    opt_result = next(s for s in strategy_results if s["strategy"] == "optimized")
+    all_significant = all(pt["significant_at_0.05"] for pt in paired_tests)
+    opt_ranks_first_rr = opt_result["rank_risk_reduction"] == 1
 
     return {
-        "strategies": strategies,
-        "improvement_over_baselines": improvement,
+        "n_trials": n_trials,
+        "note": (
+            "Paired comparison: all strategies ran on identical disruption scenarios. "
+            "'optimized' uses the actual ILP solver."
+        ),
+        "strategies": strategy_results,
+        "paired_tests": paired_tests,
         "summary": {
-            "best_risk_reduction": sorted_by_risk[0]["strategy"],
-            "best_efficiency": sorted_by_eff[0]["strategy"],
             "budget": budget,
             "total_nodes": len(nodes),
+            "best_risk_reduction": min(strategy_results, key=lambda s: s["rank_risk_reduction"])["strategy"],
+            "best_efficiency": min(strategy_results, key=lambda s: s["rank_efficiency"])["strategy"],
+            "all_improvements_statistically_significant": all_significant,
+            "optimized_ranks_first_in_risk_reduction": opt_ranks_first_rr,
+            "verdict": (
+                "ILP optimization delivers statistically significant improvement over all baselines."
+                if all_significant and opt_ranks_first_rr
+                else "ILP improvement is not statistically significant in all comparisons — "
+                     "see paired_tests for details."
+            ),
         },
     }
