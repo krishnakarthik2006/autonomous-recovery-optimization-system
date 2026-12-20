@@ -11,5 +11,3 @@ coverage/
 *.log
 *.db
 
-# Large dataset archives — too big for GitHub without LFS
-datasets/
