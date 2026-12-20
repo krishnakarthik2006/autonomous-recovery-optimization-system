@@ -1,0 +1,22 @@
+{
+  "name": "recovery-optimization-dashboard",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "lint": "eslint src --max-warnings 0"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "4.4.1",
+    "vite": "6.3.5",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "eslint": "9.26.0",
+    "eslint-plugin-react-hooks": "5.2.0",
+    "eslint-plugin-react-refresh": "0.4.20"
+  }
+}

@@ -1,0 +1,31 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: recovery
+      MYSQL_USER: recovery
+      MYSQL_PASSWORD: recovery
+      MYSQL_ROOT_PASSWORD: root
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/mysql
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: mysql+pymysql://recovery:recovery@mysql:3306/recovery
+    ports:
+      - "8000:8000"
+    depends_on:
+      - mysql
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  mysql_data:
