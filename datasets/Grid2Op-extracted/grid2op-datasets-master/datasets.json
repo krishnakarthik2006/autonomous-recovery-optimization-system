@@ -1,0 +1,68 @@
+
+{
+"rte_case14_redisp": {
+    "base_url": "https://l2rpnukstorageprem.blob.core.windows.net/l2rpnarchive/",
+    "filename": "rte_case14_redisp.tar.bz2"
+  },
+"l2rpn_case14_sandbox": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_case14_sandbox.tar.bz2",
+    "sha256": "1c3b2d73bcfda03c2fc0e977e16e695f303e856752d8b280443accb7248b5827"
+  },
+"l2rpn_2019": {
+    "base_url": "https://l2rpnukstorageprem.blob.core.windows.net/l2rpnarchive/",
+    "filename": "l2rpn_2019.tar.bz2"
+  },
+"rte_case14_realistic": {
+    "base_url": "https://l2rpnukstorageprem.blob.core.windows.net/l2rpnarchive/",
+    "filename": "rte_case14_realistic.tar.bz2"
+  },  
+"wcci_test": {
+    "base_url": "https://l2rpnukstorageprem.blob.core.windows.net/l2rpnarchive/",
+    "filename": "ieee118_r2subgrid_wcci_v1.tar.bz2"
+  },  
+"l2rpn_wcci_2020": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_wcci_2020.tar.bz2",
+    "sha256": "122a8e6b2762aca3958390501855c98962c1d019c6047f8e9aad038e32676ffc"
+  },  
+"l2rpn_neurips_2020_track1_large": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_neurips_2020_track1_large.tar.bz2",
+    "sha256": "f0c8c7d991f897189cd26d3d9168b291e195f708b4b963c29e87d1d655d3bb1b"
+  },  
+"l2rpn_neurips_2020_track1_small": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_neurips_2020_track1_small.tar.bz2",
+    "sha256": "4f875c7fd10827fd334c5e4e81d5bf4b7a5ef4006c1faacf9386c84e6fe02c83"
+  },  
+"l2rpn_neurips_2020_track2_large": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_neurips_2020_track2_large.tar.bz2",
+    "sha256": "0f0abe7926c2290418657ad9ec90cc1f728de8f40503aada938e9fda535c741a"
+  },  
+"l2rpn_neurips_2020_track2_small": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_neurips_2020_track2_small.tar.bz2",
+    "sha256": "046cbfbb9ffe2fb37bdff7e0145708f946b0268ea217fcb8b1f43e6ebe911d1d"
+  },
+"l2rpn_icaps_2021_small": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_icaps_2021_small.tar.bz2",
+    "sha256": "66c822bcfdb32c716ec9aa9496ceb60f43cf6c8f825d62989fd7305fd7582cca"
+  },
+"l2rpn_icaps_2021_large": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_icaps_2021_large.tar.bz2",
+    "sha256": "8a5a482a6575e85c9598d762abe3d4d8d531569ad1270611fdd2d6f60ac78721"
+  },
+"l2rpn_wcci_2022": {
+    "base_url": "https://huggingface.co/datasets/grid2op/l2rpn-datasets/resolve/main/",
+    "filename": "l2rpn_wcci_2022.tar.bz2",
+    "sha256": "efffc52145675e5bcb167265019d6d642195cf853dec464d7ddcef28963f98b4"
+  },
+"l2rpn_idf_2023": {
+      "base_url": "https://codalab.lisn.upsaclay.fr/my/datasets/download/",
+      "filename": "073fb805-76e5-423d-97e3-83a62a7ac0d0"
+    }
+}
