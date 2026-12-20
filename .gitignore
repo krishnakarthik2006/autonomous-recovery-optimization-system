@@ -10,3 +10,6 @@ coverage/
 .pytest_cache/
 *.log
 *.db
+
+# Large dataset archives — too big for GitHub without LFS
+datasets/
