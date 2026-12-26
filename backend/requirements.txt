@@ -8,6 +8,7 @@ networkx==3.4.2
 numpy==2.2.5
 scipy==1.15.3
 scikit-learn==1.6.1
+imbalanced-learn==0.13.0
 pulp==3.1.1
 httpx==0.28.1
 pytest==8.3.5

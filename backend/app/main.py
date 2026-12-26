@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 import numpy as np
 import networkx as nx
 import pulp
-from sklearn.linear_model import LogisticRegression
 
 from .database import engine, get_db
 from .models import AnalysisRun, Base
@@ -127,33 +126,34 @@ def _build_graph(request_graph: SystemGraph) -> tuple[nx.DiGraph, list[str]]:
 
 
 def _compute_risk_scores(G: nx.DiGraph, node_ids: list[str]) -> dict[str, float]:
-    """Compute per-node risk scores using logistic regression or heuristic fallback."""
+    """
+    Compute per-node risk scores using the pre-trained ensemble model from
+    prediction.py (Random Forest + Gradient Boosting trained on RTS-GMLC data).
+
+    Falls back to a heuristic formula only when the graph has zero nodes.
+    This replaces the previous per-request LogisticRegression which was
+    retrained from scratch on each request using rule-generated labels.
+    """
     if not node_ids:
         return {}
 
     centrality = nx.betweenness_centrality(G, weight="cost")
-    features = []
-    labels = []
-    for node in node_ids:
-        demand = G.nodes[node]["demand"]
-        capacity = G.nodes[node]["capacity"]
-        utilization = demand / capacity if capacity else 1.0
-        features.append([utilization, centrality[node], G.nodes[node]["recovery_priority"]])
-        labels.append(1 if utilization > 0.85 or centrality[node] > 0.1 else 0)
 
-    unique_labels = set(labels)
-    if len(unique_labels) > 1:
-        model = LogisticRegression(random_state=42)
-        model.fit(features, labels)
-        probabilities = model.predict_proba(features)
-        classes = list(model.classes_)
-        risk_index = classes.index(1) if 1 in classes else len(classes) - 1
-        return {node: float(probabilities[i][risk_index]) for i, node in enumerate(node_ids)}
-    else:
-        return {
-            node: min(1.0, 0.45 * features[i][0] + 0.35 * centrality[node])
-            for i, node in enumerate(node_ids)
+    nodes_list = [
+        {
+            "id": nid,
+            "capacity": G.nodes[nid]["capacity"],
+            "demand": G.nodes[nid]["demand"],
+            "recovery_priority": G.nodes[nid]["recovery_priority"],
+            "historical_failure_rate": G.nodes[nid].get("historical_failure_rate", 0.12),
+            "avg_response_time_norm": G.nodes[nid].get("avg_response_time_norm", 0.35),
+            "error_rate_norm": G.nodes[nid].get("error_rate_norm", 0.08),
         }
+        for nid in node_ids
+    ]
+
+    predictions = predict_failures(nodes_list, centrality)
+    return {p["node_id"]: p["failure_probability"] for p in predictions}
 
 
 def _nodes_as_dicts(G: nx.DiGraph, node_ids: list[str]) -> list[dict]:

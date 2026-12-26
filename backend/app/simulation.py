@@ -148,11 +148,24 @@ def _disruption_phase(
         return _propagate_cascading(G, seed, risk_scores, cascading_threshold)
 
     else:  # random_disruption — use historical FOR, not model risk score
-        return {
+        # Apply a minimum disruption floor: at least 1 node always fails so
+        # trials are non-trivial even when FOR values are very low (RTS-GMLC
+        # generators have FOR ≈ 2–8% so many trials would otherwise be empty).
+        base_failed = {
             n["id"]
             for n in nodes
             if rng.random() < n.get("historical_failure_rate", risk_scores.get(n["id"], 0.1))
         }
+        if not base_failed and nodes:
+            # Guarantee at least one failure weighted by failure rate
+            failure_rates = np.array([
+                n.get("historical_failure_rate", risk_scores.get(n["id"], 0.1))
+                for n in nodes
+            ])
+            failure_rates = failure_rates / failure_rates.sum()
+            chosen_idx = int(rng.choice(len(nodes), p=failure_rates))
+            base_failed = {nodes[chosen_idx]["id"]}
+        return base_failed
 
 
 def _recovery_phase(

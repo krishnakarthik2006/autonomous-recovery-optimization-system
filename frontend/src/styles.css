@@ -178,6 +178,9 @@ td { font-size: 13px; }
 .node-card input { min-width: 0; border: 1px solid #d7e2de; border-radius: 7px; padding: 8px; color: #18322f; }
 .topology-editor { min-height: 200px; }
 
+/* Dataset loader buttons group */
+.dataset-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
 /* ── Edge editor ─────────────────────────────────────────────────────────── */
 .edge-editor { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .edge-card {

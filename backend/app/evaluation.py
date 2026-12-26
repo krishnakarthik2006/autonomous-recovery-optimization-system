@@ -140,20 +140,21 @@ def evaluate_strategies(
     risk_scores: dict[str, float],
     budget: float,
     n_trials: int = 200,
-    disruption_rate: float = 0.4,
     seed: int = 42,
 ) -> dict:
     """
-    Run n_trials paired trials. Each trial:
-      1. Samples the SAME set of failed nodes (identical disruption scenario).
-      2. Runs all four strategies on that scenario independently.
-      3. Records risk reduction, cost, efficiency, and nodes recovered per strategy.
+    Run n_trials paired trials using the same disruption mechanism as Module 4:
+    failure probability = historical_failure_rate (real FOR from RTS-GMLC) with
+    a minimum-one-failure floor. This keeps Module 4 and Module 5 results on the
+    same ground truth and directly comparable.
 
-    Reports:
-      - Per-strategy mean, 95% CI, and rankings.
-      - Cases where optimized loses to a baseline (wins < n_trials).
-      - Paired t-test p-value comparing optimized vs each baseline.
-      - Statistical conclusion about whether improvement is reliable.
+    Each trial:
+      1. Samples the SAME set of failed nodes for all four strategies.
+      2. Runs all four strategies independently on that disruption.
+      3. Records risk reduction, cost, efficiency per strategy.
+
+    Reports per-strategy 95% CI, paired t-tests, win/loss counts, and a
+    statistical verdict.
     """
     if not nodes:
         return {"error": "No nodes provided"}
@@ -164,14 +165,17 @@ def evaluate_strategies(
     cost_trial: dict[str, list[float]] = {s: [] for s in strategies}
 
     for trial_idx in range(n_trials):
-        # Identical disruption for all strategies
-        failed_ids = [
+        # Identical disruption for all strategies — minimum 1 failure guaranteed
+        base_failed = [
             n["id"] for n in nodes
-            if rng.random() < n.get("historical_failure_rate", disruption_rate)
+            if rng.random() < n.get("historical_failure_rate", 0.1)
         ]
-        if not failed_ids:
-            # Guarantee at least one failure so the trial is non-trivial
-            failed_ids = [nodes[rng.integers(0, len(nodes))]["id"]]
+        if not base_failed:
+            rates = np.array([n.get("historical_failure_rate", 0.1) for n in nodes])
+            rates = rates / rates.sum()
+            chosen = int(rng.choice(len(nodes), p=rates))
+            base_failed = [nodes[chosen]["id"]]
+        failed_ids = base_failed
 
         for strat in strategies:
             if strat == "optimized":

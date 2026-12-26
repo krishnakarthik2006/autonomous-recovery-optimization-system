@@ -181,6 +181,35 @@ function App() {
   const removeEdge = (index) =>
     setGraph((g) => ({ ...g, edges: g.edges.filter((_, i) => i !== index) }));
 
+  // ── dataset loaders ───────────────────────────────────────────────────────
+  const loadDataset = async (endpoint) => {
+    setModuleLoading(true);
+    setError("");
+    try {
+      const r = await fetch(endpoint);
+      if (!r.ok) throw new Error(`Dataset load failed (${r.status})`);
+      const data = await r.json();
+      const { nodes, edges } = data.graph;
+      setGraph({
+        nodes: nodes.map((n) => ({
+          id: n.id,
+          capacity: n.capacity,
+          demand: n.demand,
+          recovery_priority: n.recovery_priority,
+        })),
+        edges: edges.map((e) => ({
+          source: e.source,
+          target: e.target,
+          capacity: e.capacity,
+          cost: e.cost,
+        })),
+      });
+      setResult(null);
+      setActiveView("topology");
+    } catch (e) { setError(e.message); }
+    finally { setModuleLoading(false); }
+  };
+
   // ── derived ──────────────────────────────────────────────────────────────
   const utilization = useMemo(
     () => graph.nodes.map((n) => ({ name: n.id, value: n.capacity ? n.demand / n.capacity : 1 })),
@@ -318,7 +347,15 @@ function App() {
             <section className="panel topology-editor">
               <div className="panel-heading">
                 <div><p className="eyebrow">Input model</p><h2>System nodes</h2></div>
-                <button className="add-btn" onClick={addNode}>+ Add node</button>
+                <div className="dataset-btns">
+                  <button className="add-btn" onClick={() => loadDataset("/api/datasets/rts-gmlc")} disabled={moduleLoading}>
+                    Load RTS-GMLC (73 buses)
+                  </button>
+                  <button className="add-btn" onClick={() => loadDataset("/api/datasets/grid2op-case14")} disabled={moduleLoading}>
+                    Load Grid2Op case-14
+                  </button>
+                  <button className="add-btn" onClick={addNode}>+ Add node</button>
+                </div>
               </div>
               <div className="node-editor">
                 {graph.nodes.map((node, index) => (
@@ -369,10 +406,10 @@ function App() {
               <div>
                 <p className="eyebrow">Module 1</p>
                 <p className="module-desc">
-                  An ensemble of Random Forest + Gradient Boosting trained on 2 000 synthetic
-                  historical node observations. Predicts per-node failure probability using
-                  utilization, betweenness centrality, recovery priority, historical failure rate,
-                  response time, and error rate.
+                  Random Forest + Gradient Boosting ensemble trained on 790 real failure
+                  observations from 158 RTS-GMLC generators using actual forced-outage rates
+                  (FOR), MTTR, and utilization. SMOTE oversampling corrects class imbalance.
+                  Threshold tuned by maximising F1 on a held-out validation fold.
                 </p>
               </div>
               <button className="primary" onClick={runPrediction} disabled={moduleLoading}>
@@ -677,10 +714,11 @@ function App() {
               <div>
                 <p className="eyebrow">Module 5</p>
                 <p className="module-desc">
-                  Compares four recovery strategies — random selection, highest-risk-first,
-                  lowest-cost-first, and the ILP-optimized plan — across risk reduction, cost,
-                  budget utilization, efficiency, and recovery time. Quantifies the improvement
-                  the optimized strategy delivers over the best baseline.
+                  Compares four recovery strategies — random, highest-risk-first,
+                  lowest-cost-first, and ILP-optimized — across 200 paired trials on identical
+                  disruption scenarios. Reports 95% bootstrap CIs, paired t-tests, win/loss
+                  counts, and a statistical verdict on whether optimization genuinely outperforms
+                  the baselines.
                 </p>
               </div>
               <button className="primary" onClick={runEval} disabled={moduleLoading}>
@@ -690,43 +728,54 @@ function App() {
 
             {evalResult && (
               <>
-                {evalResult.improvement_over_baselines && (
+                {/* Summary metrics from paired_tests */}
+                {evalResult.summary && (
                   <section className="metrics">
                     <article>
-                      <span>Risk reduction improvement</span>
-                      <strong>{fmt(evalResult.improvement_over_baselines.risk_reduction_vs_best_baseline, 1)}</strong>
-                    </article>
-                    <article>
-                      <span>Pct improvement vs best baseline</span>
-                      <strong>{fmt(evalResult.improvement_over_baselines.risk_reduction_pct_improvement, 1)}%</strong>
-                    </article>
-                    <article>
                       <span>Best risk reduction</span>
-                      <strong>{evalResult.summary.best_risk_reduction}</strong>
+                      <strong>{evalResult.summary.best_risk_reduction?.replace(/_/g, " ")}</strong>
                     </article>
                     <article>
                       <span>Best efficiency</span>
-                      <strong>{evalResult.summary.best_efficiency}</strong>
+                      <strong>{evalResult.summary.best_efficiency?.replace(/_/g, " ")}</strong>
+                    </article>
+                    <article>
+                      <span>Trials run</span>
+                      <strong>{evalResult.n_trials}</strong>
+                    </article>
+                    <article>
+                      <span>Statistically significant</span>
+                      <strong>{evalResult.summary.all_improvements_statistically_significant ? "Yes" : "Not all"}</strong>
                     </article>
                   </section>
                 )}
 
+                {/* Verdict banner */}
+                {evalResult.summary?.verdict && (
+                  <section className="panel" style={{ marginBottom: 12, background: evalResult.summary.optimized_ranks_first_in_risk_reduction ? "#f0fdf8" : "#fffbeb" }}>
+                    <p style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
+                      {evalResult.summary.verdict}
+                    </p>
+                  </section>
+                )}
+
+                {/* Strategy comparison table */}
                 <section className="panel">
-                  <div className="panel-heading"><div><p className="eyebrow">Strategy comparison</p><h2>All four strategies</h2></div></div>
+                  <div className="panel-heading"><div><p className="eyebrow">Strategy comparison</p><h2>All four strategies — 95% CI</h2></div></div>
                   <table><thead><tr>
-                    <th>Strategy</th><th>Nodes recovered</th><th>Total cost</th>
-                    <th>Budget used</th><th>Risk reduction</th><th>Efficiency</th>
-                    <th>Time</th><th>Risk rank</th><th>Eff rank</th>
+                    <th>Strategy</th><th>Mean risk reduction</th><th>CI (95%)</th>
+                    <th>Mean efficiency</th><th>Budget used</th>
+                    <th>Risk rank</th><th>Eff rank</th>
                   </tr></thead><tbody>
                     {evalResult.strategies.map((s) => (
                       <tr key={s.strategy} className={s.strategy === "optimized" ? "highlight-row" : ""}>
                         <td><strong>{s.strategy.replace(/_/g, " ")}</strong></td>
-                        <td>{s.nodes_recovered}</td>
-                        <td>{fmt(s.total_cost)}</td>
+                        <td>{fmt(s.mean_risk_reduction, 1)}</td>
+                        <td style={{ fontSize: 11, color: "#66827d" }}>
+                          {fmt(s.risk_reduction_ci_lower_95, 1)} – {fmt(s.risk_reduction_ci_upper_95, 1)}
+                        </td>
+                        <td>{fmt(s.mean_efficiency, 3)}</td>
                         <td>{pct(s.budget_utilization)}</td>
-                        <td>{fmt(s.risk_reduction, 1)}</td>
-                        <td>{fmt(s.efficiency, 3)}</td>
-                        <td>{fmt(s.total_time, 1)}</td>
                         <td>#{s.rank_risk_reduction}</td>
                         <td>#{s.rank_efficiency}</td>
                       </tr>
@@ -734,22 +783,53 @@ function App() {
                   </tbody></table>
                 </section>
 
+                {/* Paired t-tests */}
+                {evalResult.paired_tests && (
+                  <section className="panel" style={{ marginTop: 12 }}>
+                    <div className="panel-heading"><div><p className="eyebrow">Statistical evidence</p><h2>Paired t-tests: optimized vs each baseline</h2></div></div>
+                    <table><thead><tr>
+                      <th>Baseline</th><th>Mean improvement</th><th>CI (95%)</th>
+                      <th>p-value</th><th>Significant</th><th>Wins</th><th>Losses</th><th>Win rate</th>
+                    </tr></thead><tbody>
+                      {evalResult.paired_tests.map((pt) => (
+                        <tr key={pt.baseline}>
+                          <td>{pt.baseline.replace(/_/g, " ")}</td>
+                          <td>{fmt(pt.mean_improvement, 2)}</td>
+                          <td style={{ fontSize: 11, color: "#66827d" }}>
+                            {fmt(pt.improvement_ci_lower_95, 2)} – {fmt(pt.improvement_ci_upper_95, 2)}
+                          </td>
+                          <td>{pt.p_value < 0.001 ? "<0.001" : fmt(pt.p_value, 4)}</td>
+                          <td>
+                            <span className={pt["significant_at_0.05"] ? "risk" : "risk high"}>
+                              {pt["significant_at_0.05"] ? "Yes" : "No"}
+                            </span>
+                          </td>
+                          <td style={{ color: "#16796d", fontWeight: 700 }}>{pt.optimized_wins}</td>
+                          <td style={{ color: "#c03b29" }}>{pt.optimized_losses}</td>
+                          <td>{pct(pt.win_rate)}</td>
+                        </tr>
+                      ))}
+                    </tbody></table>
+                  </section>
+                )}
+
+                {/* Bar charts */}
                 <section className="grid" style={{ marginTop: 12 }}>
                   <article className="panel">
                     <div className="panel-heading"><div><p className="eyebrow">Visual</p><h2>Risk reduction by strategy</h2></div></div>
                     <div className="bar-chart">
                       {evalResult.strategies.map((s) => {
-                        const maxRisk = Math.max(...evalResult.strategies.map((x) => x.risk_reduction), 1);
+                        const maxRisk = Math.max(...evalResult.strategies.map((x) => x.mean_risk_reduction), 1);
                         return (
                           <div className="bar-row" key={s.strategy}>
                             <span style={{ fontSize: 11 }}>{s.strategy.replace(/_/g, " ")}</span>
                             <div className="bar-track">
                               <div
                                 className={s.strategy === "optimized" ? "bar-fill" : "bar-fill secondary"}
-                                style={{ width: `${(s.risk_reduction / maxRisk) * 100}%` }}
+                                style={{ width: `${(s.mean_risk_reduction / maxRisk) * 100}%` }}
                               />
                             </div>
-                            <strong>{fmt(s.risk_reduction, 1)}</strong>
+                            <strong>{fmt(s.mean_risk_reduction, 1)}</strong>
                           </div>
                         );
                       })}
@@ -760,17 +840,17 @@ function App() {
                     <div className="panel-heading"><div><p className="eyebrow">Visual</p><h2>Efficiency by strategy</h2></div></div>
                     <div className="bar-chart">
                       {evalResult.strategies.map((s) => {
-                        const maxEff = Math.max(...evalResult.strategies.map((x) => x.efficiency), 1);
+                        const maxEff = Math.max(...evalResult.strategies.map((x) => x.mean_efficiency), 1);
                         return (
                           <div className="bar-row" key={s.strategy}>
                             <span style={{ fontSize: 11 }}>{s.strategy.replace(/_/g, " ")}</span>
                             <div className="bar-track">
                               <div
                                 className={s.strategy === "optimized" ? "bar-fill" : "bar-fill secondary"}
-                                style={{ width: `${(s.efficiency / maxEff) * 100}%` }}
+                                style={{ width: `${(s.mean_efficiency / maxEff) * 100}%` }}
                               />
                             </div>
-                            <strong>{fmt(s.efficiency, 3)}</strong>
+                            <strong>{fmt(s.mean_efficiency, 3)}</strong>
                           </div>
                         );
                       })}
