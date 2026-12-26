@@ -9,18 +9,28 @@ Supported datasets
 1. RTS-GMLC  — 73-bus IEEE reliability test system (SourceData CSVs)
 2. Grid2Op   — IEEE case-14 sandbox (pandapower JSON topology)
 
-Both loaders return a list of node dicts and a list of edge dicts that match
-the Node / Edge Pydantic models in main.py and can be POSTed directly to any
-/api/* endpoint.
+IMPORTANT — what is real vs. derived
+--------------------------------------
+RTS-GMLC provides directly measured generator statistics:
+  - FOR  (Forced Outage Rate)        — real, from gen.csv
+  - MTTR (Mean Time To Repair hours) — real, from gen.csv
+  - MTTF (Mean Time To Failure hours)— real, from gen.csv
+  - MW Inj, PMax                     — real operating injection and rated output
 
-The loaders also return rich metadata (failure rates, repair durations, outage
-rates, thermal limits) that feeds Modules 1-5.
+The following values are DERIVED or APPROXIMATED, not directly measured:
+  - Bus-level utilization: MW Inj / PMax (generator-level, aggregated per bus)
+  - avg_response_time_norm: MTTR / 200 (normalised, 200 h chosen as domain maximum)
+  - error_rate_norm: FOR × 1.5 (proxy; no independent error-rate measurement exists)
+  - recovery_priority: 0.5 × utilization + 0.5 × FOR (domain heuristic)
+  - Failure labels in generate_rts_failure_scenarios(): Bernoulli draws with
+    probability = FOR + 0.08 × utilization.  These are SCENARIO-SIMULATED labels,
+    not observed historical outage events.  The prediction module must be described
+    as "scenario-trained risk scoring", not "real-world failure prediction".
 """
 
 from __future__ import annotations
 
 import json
-import os
 import csv
 from pathlib import Path
 from typing import Any
@@ -81,31 +91,16 @@ def load_rts_gmlc() -> dict:
     Edge = transmission branch from branch.csv.
     Edge capacity = Cont Rating (continuous thermal limit in MW).
     Edge cost = reactance X (proxy for electrical distance / routing cost).
-
-    Returns
-    -------
-    {
-      "nodes": [...],       # Node dicts
-      "edges": [...],       # Edge dicts
-      "metadata": {
-          "buses": [...],   # Raw bus records
-          "branches": [...],
-          "generators": [...],
-          "bus_generator_map": {bus_id: [gen records]},
-      }
-    }
     """
     if not RTS_GMLC_SOURCE.exists():
         raise FileNotFoundError(
-            f"RTS-GMLC SourceData not found at {RTS_GMLC_SOURCE}. "
-            "Run: Expand-Archive datasets/RTS-GMLC/RTS-GMLC-master.zip datasets/RTS-GMLC-extracted/"
+            f"RTS-GMLC SourceData not found at {RTS_GMLC_SOURCE}."
         )
 
     buses = _load_csv(RTS_GMLC_SOURCE / "bus.csv")
     branches = _load_csv(RTS_GMLC_SOURCE / "branch.csv")
     gens = _load_csv(RTS_GMLC_SOURCE / "gen.csv")
 
-    # Build bus → generators map
     bus_gen_map: dict[str, list[dict]] = {}
     for g in gens:
         bid = str(g["Bus ID"]).strip()
@@ -115,39 +110,32 @@ def load_rts_gmlc() -> dict:
     for bus in buses:
         bus_id = str(bus["Bus ID"]).strip()
         bus_name = str(bus["Bus Name"]).strip()
-
-        # Demand: MW Load from bus.csv
         demand = _safe_float(bus.get("MW Load", 0))
 
-        # Capacity: sum of PMax MW for all generators at this bus
         gens_at_bus = bus_gen_map.get(bus_id, [])
         capacity = sum(_safe_float(g.get("PMax MW", 0)) for g in gens_at_bus)
-        # Buses with no generator still need capacity ≥ demand for valid utilization
         if capacity <= 0:
             capacity = max(demand * 1.2, 1.0)
 
-        # Failure rate: mean FOR (Forced Outage Rate) across generators at this bus
+        # Real values from gen.csv
         for_values = [
             _safe_float(g.get("FOR", 0)) for g in gens_at_bus
             if _safe_float(g.get("FOR", 0)) > 0
         ]
         historical_failure_rate = float(np.mean(for_values)) if for_values else 0.05
 
-        # Recovery time: mean MTTR (Mean Time To Repair in hours), normalised to 0-1
-        # over the observed range (0-200 hours)
         mttr_values = [
             _safe_float(g.get("MTTR Hr", 0)) for g in gens_at_bus
             if _safe_float(g.get("MTTR Hr", 0)) > 0
         ]
         mean_mttr = float(np.mean(mttr_values)) if mttr_values else 50.0
-        recovery_time = mean_mttr  # keep in hours for the ILP
+        recovery_time = mean_mttr
 
-        # Recovery priority: higher for high-load, high-failure-rate buses
         utilization = demand / capacity if capacity > 0 else 1.0
+        # DERIVED values — clearly labelled
         recovery_priority = round(min(1.0, 0.5 * utilization + 0.5 * historical_failure_rate), 4)
-
-        # Perm outage rate from branch.csv is per branch; use FOR here as error_rate proxy
-        error_rate_norm = round(min(1.0, historical_failure_rate * 2), 4)
+        avg_response_time_norm = round(min(1.0, mean_mttr / 200.0), 4)   # derived
+        error_rate_norm = round(min(1.0, historical_failure_rate * 2), 4)  # derived proxy
 
         nodes.append({
             "id": f"bus_{bus_id}",
@@ -157,10 +145,13 @@ def load_rts_gmlc() -> dict:
             "recovery_priority": recovery_priority,
             "recovery_time": round(recovery_time, 2),
             "resource_units": max(1.0, len(gens_at_bus) * 0.5),
+            # Real FROM dataset
             "historical_failure_rate": round(historical_failure_rate, 4),
-            "avg_response_time_norm": round(min(1.0, mean_mttr / 200.0), 4),
+            "mttr_hr": round(mean_mttr, 2),
+            # Derived / normalised
+            "avg_response_time_norm": avg_response_time_norm,
             "error_rate_norm": error_rate_norm,
-            # extra for display
+            # Display metadata
             "bus_type": bus.get("Bus Type", "").strip(),
             "base_kv": _safe_float(bus.get("BaseKV", 138)),
             "zone": bus.get("Zone", "").strip(),
@@ -186,7 +177,6 @@ def load_rts_gmlc() -> dict:
             "target": to_bus,
             "capacity": round(cont_rating, 2),
             "cost": round(max(0.001, reactance), 4),
-            # extra metadata for simulation
             "perm_outage_rate": round(perm_out_rate, 4),
             "avg_repair_duration": round(duration, 2),
             "uid": branch.get("UID", "").strip(),
@@ -217,18 +207,9 @@ def load_rts_gmlc() -> dict:
 def load_grid2op_case14() -> dict:
     """
     Parse the l2rpn_case14_sandbox pandapower JSON topology.
-
-    Node = bus.  Demand from res_load (power flow results) if available,
-    otherwise from load table.  Capacity from gen table (max_p_mw).
-    Edge = line. Capacity = max_i_ka × vn_kv × √3 (apparent power in MVA ≈ MW).
-    Cost = line reactance x_ohm_per_km × length_km (proxy for electrical impedance).
-
-    Returns the same dict shape as load_rts_gmlc().
     """
     if not GRID2OP_GRID_JSON.exists():
-        raise FileNotFoundError(
-            f"Grid2Op grid JSON not found at {GRID2OP_GRID_JSON}."
-        )
+        raise FileNotFoundError(f"Grid2Op grid JSON not found at {GRID2OP_GRID_JSON}.")
 
     with open(GRID2OP_GRID_JSON, encoding="utf-8") as f:
         raw = json.load(f)
@@ -236,7 +217,6 @@ def load_grid2op_case14() -> dict:
     obj = raw.get("_object", {})
 
     def _parse_df(key: str) -> list[dict]:
-        """Extract a pandas DataFrame serialised as split-orient JSON."""
         entry = obj.get(key, {})
         if not entry:
             return []
@@ -254,13 +234,11 @@ def load_grid2op_case14() -> dict:
     loads = _parse_df("load")
     gens = _parse_df("gen")
 
-    # Map bus index → load demand
     bus_demand: dict[int, float] = {}
     for load in loads:
         bus_idx = int(load.get("bus", 0))
         bus_demand[bus_idx] = bus_demand.get(bus_idx, 0.0) + _safe_float(load.get("p_mw", 0))
 
-    # Map bus index → generation capacity
     bus_capacity: dict[int, float] = {}
     for gen in gens:
         bus_idx = int(gen.get("bus", 0))
@@ -275,7 +253,7 @@ def load_grid2op_case14() -> dict:
         if capacity <= 0:
             capacity = max(demand * 1.2, 10.0)
         utilization = demand / capacity if capacity > 0 else 0.5
-        # Case-14 has no explicit FOR data; derive from utilization proxy
+        # Case-14 has no explicit FOR — these are entirely DERIVED
         historical_failure_rate = round(min(1.0, 0.03 + 0.12 * utilization), 4)
         recovery_priority = round(min(1.0, 0.4 * utilization + 0.3 * historical_failure_rate + 0.3), 4)
 
@@ -303,12 +281,10 @@ def load_grid2op_case14() -> dict:
         if from_bus not in bus_ids or to_bus not in bus_ids:
             continue
 
-        # Thermal capacity: I_max × V_n × √3 (approximate MVA rating)
         max_i_ka = _safe_float(line.get("max_i_ka", 0.1))
         vn_kv = _safe_float(buses[int(line.get("from_bus", 0))].get("vn_kv", 138)) if buses else 138.0
         capacity_mva = round(max_i_ka * vn_kv * 1.732, 2)
 
-        # Cost: total reactance
         x_ohm_per_km = _safe_float(line.get("x_ohm_per_km", 1.0))
         length_km = _safe_float(line.get("length_km", 1.0))
         cost = round(max(0.001, x_ohm_per_km * length_km), 4)
@@ -334,29 +310,28 @@ def load_grid2op_case14() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Failure scenario generator (from RTS-GMLC FOR / MTTR data)
+# Scenario-based training data generator
 # ---------------------------------------------------------------------------
 
 def generate_rts_failure_scenarios(
     n_scenarios: int = 200,
-    scenario_hours: int = 8760,
     seed: int = 42,
 ) -> list[dict]:
     """
-    Generate labelled failure observations from RTS-GMLC generator statistics.
+    Generate scenario-simulated failure observations from RTS-GMLC generator statistics.
 
-    Each observation represents one generator-hour window:
-      - FOR (forced outage rate) drives failure probability
-      - MTTR determines how long it stays failed
-      - Utilization is derived from MW Inj / PMax
+    IMPORTANT: These are NOT observed historical failure events.
+    Labels are Bernoulli draws with probability = FOR + 0.08 × utilization.
+    FOR and MTTR are real values from gen.csv; the labels are simulated.
+    This module should be described as scenario-trained risk scoring.
 
-    Returns a list of observation dicts with keys:
-      utilization, betweenness_centrality (placeholder 0), recovery_priority,
-      historical_failure_rate, avg_response_time_norm, error_rate_norm,
-      failed (binary label)
+    Each observation represents one simulated operating window per generator.
+    Features use the same six names as predict_failures():
+      utilization, betweenness_centrality, recovery_priority,
+      historical_failure_rate, avg_response_time_norm, error_rate_norm
 
-    These observations are used to train Module 1 on real failure statistics
-    rather than purely synthetic data.
+    betweenness_centrality is set to 0.0 at generation time (the graph is not
+    known at this stage). It is overridden at prediction time from the live graph.
     """
     if not RTS_GMLC_SOURCE.exists():
         return []
@@ -366,51 +341,52 @@ def generate_rts_failure_scenarios(
     observations = []
 
     for gen in gens:
+        # Real values from gen.csv
         for_rate = _safe_float(gen.get("FOR", 0.05))
         mttr = _safe_float(gen.get("MTTR Hr", 50.0))
         mttf = _safe_float(gen.get("MTTF Hr", 950.0))
         pmax = _safe_float(gen.get("PMax MW", 100.0))
-        pmin = _safe_float(gen.get("PMin MW", 0.0))
         mw_inj = _safe_float(gen.get("MW Inj", pmax * 0.7))
 
-        utilization = mw_inj / pmax if pmax > 0 else 0.7
-        utilization = min(float(utilization), 1.5)
+        # Derived
+        utilization = min(mw_inj / pmax if pmax > 0 else 0.7, 1.5)
         normalized_mttr = min(1.0, mttr / 200.0)
         recovery_priority = min(1.0, 0.5 * utilization + 0.5 * for_rate)
 
-        # Simulate n_scenarios windows for this generator
         n_gen_obs = max(1, n_scenarios // len(gens))
         for _ in range(n_gen_obs):
-            # Jitter utilization to represent load variation
+            # Jitter utilization to represent load variation across time windows
             util_obs = float(np.clip(utilization + rng.normal(0, 0.08), 0, 1.5))
-            # Failure label: Bernoulli draw with FOR as probability
-            # Boost signal: high utilization increases failure probability
+            # Scenario label: FOR-driven Bernoulli, utilization amplifies probability
             effective_rate = min(1.0, for_rate + 0.08 * util_obs)
             failed = int(rng.random() < effective_rate)
-            # Additional signal noise
+            # Derived signal features with noise
             response_time = float(np.clip(normalized_mttr + rng.normal(0, 0.05), 0, 1))
             error_rate = float(np.clip(for_rate * 1.5 + rng.normal(0, 0.02), 0, 1))
 
             observations.append({
+                # Six features — same names as predict_failures()
                 "utilization": round(util_obs, 4),
-                "betweenness_centrality": 0.0,  # filled in by Module 2
+                "betweenness_centrality": 0.0,   # placeholder; set at prediction time
                 "recovery_priority": round(recovery_priority, 4),
-                "historical_failure_rate": round(for_rate, 4),
-                "avg_response_time_norm": round(response_time, 4),
-                "error_rate_norm": round(error_rate, 4),
+                "historical_failure_rate": round(for_rate, 4),   # real FOR
+                "avg_response_time_norm": round(response_time, 4),  # derived
+                "error_rate_norm": round(error_rate, 4),             # derived
+                # Label
                 "failed": failed,
+                # Metadata for grouping and reporting
                 "generator_uid": gen.get("GEN UID", "").strip(),
                 "bus_id": str(gen.get("Bus ID", "")).strip(),
-                "mttr_hr": round(mttr, 2),
-                "mttf_hr": round(mttf, 2),
-                "pmax_mw": round(pmax, 2),
+                "mttr_hr": round(mttr, 2),    # real
+                "mttf_hr": round(mttf, 2),    # real
+                "pmax_mw": round(pmax, 2),    # real
             })
 
     return observations
 
 
 # ---------------------------------------------------------------------------
-# Convenience: check dataset availability
+# Dataset availability check
 # ---------------------------------------------------------------------------
 
 def dataset_status() -> dict:

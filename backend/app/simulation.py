@@ -87,19 +87,22 @@ def _ilp_recovery_plan(
 # ---------------------------------------------------------------------------
 
 def _propagate_cascading(
-    G: nx.DiGraph,
+    G: nx.Graph,
     initially_failed: set[str],
     risk_scores: dict[str, float],
     threshold: float = 0.55,
     max_rounds: int = 8,
 ) -> set[str]:
+    """Cascading propagation on an undirected multigraph (uses neighbors, not predecessors)."""
     failed = set(initially_failed)
+    # Use simple undirected neighbour lookup — multigraph safe
+    G_nb = nx.Graph(G) if G.is_multigraph() else (G.to_undirected() if G.is_directed() else G)
     for _ in range(max_rounds):
         new_failures: set[str] = set()
         for node in G.nodes:
             if node in failed:
                 continue
-            if any(pred in failed for pred in G.predecessors(node)):
+            if any(nb in failed for nb in G_nb.neighbors(node)):
                 if risk_scores.get(node, 0.0) >= threshold:
                     new_failures.add(node)
         if not new_failures:
@@ -157,11 +160,14 @@ def _disruption_phase(
             if rng.random() < n.get("historical_failure_rate", risk_scores.get(n["id"], 0.1))
         }
         if not base_failed and nodes:
-            # Guarantee at least one failure weighted by failure rate
+            # Guarantee at least one failure weighted by failure rate + uniform fallback
             failure_rates = np.array([
                 n.get("historical_failure_rate", risk_scores.get(n["id"], 0.1))
                 for n in nodes
             ])
+            if failure_rates.sum() == 0:
+                # All rates are zero — pick uniformly at random
+                failure_rates = np.ones(len(nodes))
             failure_rates = failure_rates / failure_rates.sum()
             chosen_idx = int(rng.choice(len(nodes), p=failure_rates))
             base_failed = {nodes[chosen_idx]["id"]}

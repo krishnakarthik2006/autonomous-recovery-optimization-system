@@ -2,14 +2,14 @@ services:
   mysql:
     image: mysql:8.4
     environment:
-      MYSQL_DATABASE: recovery
-      MYSQL_USER: recovery
-      MYSQL_PASSWORD: recovery
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-recovery}
+      MYSQL_USER: ${MYSQL_USER:-recovery}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-recovery}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
     ports:
       - "3306:3306"
     volumes:
-      - mysql_data:/var/mysql
+      - mysql_data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "recovery", "--password=recovery"]
       interval: 10s

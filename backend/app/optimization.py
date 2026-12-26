@@ -1,19 +1,30 @@
 """
 Multi-Objective Recovery Optimization Module
 =============================================
-Extends the original single-objective PuLP plan with three competing objectives:
-  1. Minimize total recovery cost
-  2. Minimize total recovery time
-  3. Maximize risk reduction (risk × recovery_priority)
+Fix: cost-optimal and time-optimal plans previously could return empty results
+because minimising cost/time alone with no risk constraint allows selecting
+nothing (cost = 0, time = 0 is trivially optimal).
 
-The Pareto-optimal front is approximated via a weighted-sum scalarisation
-sweep (epsilon-constraint would require a MILP solver with multi-obj support).
-The result includes:
-  - The recommended balanced plan (equal weights)
-  - The cost-optimal plan
-  - The time-optimal plan
-  - The risk-optimal plan
-  - The full Pareto sweep results
+Each named plan now enforces a minimum risk-reduction target:
+  - balanced, cost-optimal, time-optimal: min 30% of maximum possible risk reduction
+  - risk-optimal: no floor needed (objective already maximises risk reduction)
+
+Infeasible plans are reported explicitly instead of silently returning empty.
+
+Objective definitions
+---------------------
+  cost-optimal : minimise total recovery cost
+                 subject to: budget, resources, min_risk_floor
+  time-optimal : minimise total recovery time (critical path = max completion time)
+                 subject to: budget, resources, min_risk_floor
+  balanced     : minimise weighted sum of norm(cost) + norm(time) - norm(risk)
+  risk-optimal : maximise risk reduction
+                 subject to: budget, resources
+
+Risk reduction formula (consistent across all three modules):
+  R_reduction = sum(risk[n] * priority[n] * 100  for n in selected)
+  Relative improvement = (R_before - R_after) / R_before × 100
+  where R_before = sum of all node risk scores × priority × 100
 """
 
 from __future__ import annotations
@@ -23,76 +34,121 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# Core solver
+# Internal solver
 # ---------------------------------------------------------------------------
 
-def _solve_weighted(
+def _solve_plan(
     nodes: list[dict],
     risk_scores: dict[str, float],
     budget: float,
-    w_cost: float,
-    w_time: float,
-    w_risk: float,
+    objective: str,          # "cost" | "time" | "balanced" | "risk"
+    w_cost: float = 0.33,
+    w_time: float = 0.33,
+    w_risk: float = 0.34,
+    min_risk_floor_pct: float = 0.30,
 ) -> dict:
     """
-    Solve a single weighted-sum ILP.
+    Solve one recovery ILP.
 
-    Node dict fields used:
-      id, demand, recovery_priority
-      (optional) recovery_time — defaults to max(1, demand * 0.5)
-      (optional) resource_units — additional resource constraint units, defaults to 1
+    Parameters
+    ----------
+    objective:
+        "cost"     — minimise cost, enforce min_risk_floor
+        "time"     — minimise critical-path time, enforce min_risk_floor
+        "balanced" — minimise weighted combination
+        "risk"     — maximise risk reduction
 
-    Returns the selection dict and objective component values.
+    min_risk_floor_pct:
+        Minimum fraction of total possible risk reduction that must be achieved.
+        Prevents cost/time plans from returning empty selections.
     """
     if not nodes:
-        return {"selected": [], "total_cost": 0, "total_time": 0, "risk_reduction": 0}
-
-    prob = pulp.LpProblem("multi_obj_recovery", pulp.LpMinimize)
-
-    x = {
-        node["id"]: pulp.LpVariable(f"x_{i}", cat="Binary")
-        for i, node in enumerate(nodes)
-    }
+        return _empty_plan(objective, "no nodes")
 
     costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in nodes}
-    times = {n["id"]: n.get("recovery_time", max(1.0, n.get("demand", 1.0) * 0.5)) for n in nodes}
+    times = {n["id"]: max(1.0, n.get("recovery_time", n.get("demand", 1.0) * 0.5)) for n in nodes}
     risk_benefits = {
-        n["id"]: risk_scores.get(n["id"], 0.0) * 100 * n.get("recovery_priority", 0.5)
+        n["id"]: risk_scores.get(n["id"], 0.0) * n.get("recovery_priority", 0.5) * 100
         for n in nodes
     }
 
-    max_cost = max(costs.values()) or 1
-    max_time = max(times.values()) or 1
-    max_risk = max(risk_benefits.values()) or 1
+    total_possible_risk = sum(risk_benefits.values())
+    min_risk_required = min_risk_floor_pct * total_possible_risk
 
-    # Normalise and form weighted objective (minimisation)
-    prob += pulp.lpSum(
-        x[n["id"]] * (
-            w_cost * costs[n["id"]] / max_cost
-            + w_time * times[n["id"]] / max_time
-            - w_risk * risk_benefits[n["id"]] / max_risk  # negative = maximise
+    max_cost = max(costs.values()) or 1.0
+    max_time = max(times.values()) or 1.0
+    max_risk = max(risk_benefits.values()) or 1.0
+
+    prob = pulp.LpProblem(f"recovery_{objective}", pulp.LpMinimize)
+    x = {n["id"]: pulp.LpVariable(f"x_{i}", cat="Binary") for i, n in enumerate(nodes)}
+
+    # Objective
+    if objective == "cost":
+        prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in nodes)
+    elif objective == "time":
+        # Linearise max(times) using an auxiliary variable
+        t_max = pulp.LpVariable("t_max", lowBound=0)
+        for n in nodes:
+            prob += t_max >= x[n["id"]] * times[n["id"]]
+        prob += t_max
+    elif objective == "risk":
+        prob += -pulp.lpSum(x[n["id"]] * risk_benefits[n["id"]] for n in nodes)
+    else:  # balanced
+        prob += pulp.lpSum(
+            x[n["id"]] * (
+                w_cost * costs[n["id"]] / max_cost
+                + w_time * times[n["id"]] / max_time
+                - w_risk * risk_benefits[n["id"]] / max_risk
+            )
+            for n in nodes
         )
-        for n in nodes
-    )
 
-    # Budget constraint (cost-based)
+    # Budget constraint
     prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in nodes) <= budget
 
-    # Resource constraint: total resource_units <= 1.5 × number of nodes
-    # (ensures the plan doesn't exceed available recovery crews)
+    # Resource constraint
     resource_cap = 1.5 * len(nodes)
     prob += pulp.lpSum(
         x[n["id"]] * n.get("resource_units", 1.0) for n in nodes
     ) <= resource_cap
 
+    # Minimum risk-reduction floor (not applied to risk-optimal — already maximises)
+    if objective in ("cost", "time", "balanced") and min_risk_required > 0:
+        prob += pulp.lpSum(
+            x[n["id"]] * risk_benefits[n["id"]] for n in nodes
+        ) >= min_risk_required
+
     prob.solve(pulp.PULP_CBC_CMD(msg=False))
 
-    selected = [n for n in nodes if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5]
+    status = pulp.LpStatus[prob.status]
+    if prob.status not in (1,):  # 1 = Optimal
+        # Retry without the risk floor if infeasible (e.g. budget too small)
+        if objective in ("cost", "time") and min_risk_required > 0:
+            return _solve_plan(
+                nodes, risk_scores, budget, objective,
+                w_cost, w_time, w_risk, min_risk_floor_pct=0.0
+            ) | {"infeasibility_note": (
+                f"Could not achieve {min_risk_floor_pct:.0%} risk-reduction floor "
+                f"within budget {budget}. Returned best feasible plan without floor."
+            )}
+        return _empty_plan(objective, f"solver status: {status}")
+
+    selected = [
+        n for n in nodes
+        if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5
+    ]
     total_cost = sum(costs[n["id"]] for n in selected)
-    total_time = max((times[n["id"]] for n in selected), default=0)  # critical path = max
+    total_time = max((times[n["id"]] for n in selected), default=0.0)
     risk_reduction = sum(risk_benefits[n["id"]] for n in selected)
 
+    # Relative risk reduction: fraction of total possible
+    relative_reduction_pct = round(
+        risk_reduction / total_possible_risk * 100 if total_possible_risk > 0 else 0.0, 2
+    )
+
     return {
+        "objective": objective,
+        "solver_status": status,
         "selected": [
             {
                 "node": n["id"],
@@ -107,7 +163,24 @@ def _solve_weighted(
         "total_cost": round(total_cost, 2),
         "total_time": round(total_time, 2),
         "risk_reduction": round(risk_reduction, 3),
+        "relative_risk_reduction_pct": relative_reduction_pct,
         "nodes_recovered": len(selected),
+        "budget_utilization": round(total_cost / budget, 4) if budget > 0 else 0.0,
+    }
+
+
+def _empty_plan(objective: str, reason: str) -> dict:
+    return {
+        "objective": objective,
+        "solver_status": "infeasible",
+        "infeasibility_note": reason,
+        "selected": [],
+        "total_cost": 0,
+        "total_time": 0,
+        "risk_reduction": 0,
+        "relative_risk_reduction_pct": 0.0,
+        "nodes_recovered": 0,
+        "budget_utilization": 0.0,
     }
 
 
@@ -120,45 +193,51 @@ def multi_objective_optimize(
     risk_scores: dict[str, float],
     budget: float,
     pareto_steps: int = 9,
+    min_risk_floor_pct: float = 0.30,
 ) -> dict:
     """
-    Run multi-objective optimisation and return several named plans
-    plus a Pareto sweep.
+    Run multi-objective optimisation and return four named plans plus a Pareto sweep.
 
-    ``pareto_steps`` controls how many weight combinations are tried.
+    min_risk_floor_pct (default 0.30): cost and time plans must achieve at least
+    this fraction of the total possible risk reduction. Prevents empty plans.
     """
     if not nodes:
-        empty = {"selected": [], "total_cost": 0, "total_time": 0, "risk_reduction": 0, "nodes_recovered": 0}
+        empty = _empty_plan("none", "no nodes")
         return {
-            "balanced": empty,
-            "cost_optimal": empty,
-            "time_optimal": empty,
-            "risk_optimal": empty,
+            "balanced": empty, "cost_optimal": empty,
+            "time_optimal": empty, "risk_optimal": empty,
             "pareto_front": [],
+            "total_possible_risk_reduction": 0,
         }
 
-    balanced = _solve_weighted(nodes, risk_scores, budget, 0.33, 0.33, 0.34)
-    cost_opt = _solve_weighted(nodes, risk_scores, budget, 1.0, 0.0, 0.0)
-    time_opt = _solve_weighted(nodes, risk_scores, budget, 0.0, 1.0, 0.0)
-    risk_opt = _solve_weighted(nodes, risk_scores, budget, 0.0, 0.0, 1.0)
+    risk_benefits = {
+        n["id"]: risk_scores.get(n["id"], 0.0) * n.get("recovery_priority", 0.5) * 100
+        for n in nodes
+    }
+    total_possible = round(sum(risk_benefits.values()), 3)
 
-    # Pareto sweep: vary w_cost from 0 → 1, distribute rest between time and risk
+    balanced   = _solve_plan(nodes, risk_scores, budget, "balanced",   0.33, 0.33, 0.34, min_risk_floor_pct)
+    cost_opt   = _solve_plan(nodes, risk_scores, budget, "cost",       1.0,  0.0,  0.0,  min_risk_floor_pct)
+    time_opt   = _solve_plan(nodes, risk_scores, budget, "time",       0.0,  1.0,  0.0,  min_risk_floor_pct)
+    risk_opt   = _solve_plan(nodes, risk_scores, budget, "risk",       0.0,  0.0,  1.0,  0.0)
+
+    # Pareto sweep: vary w_cost 0→1, split remainder between time and risk
     pareto: list[dict] = []
     steps = max(2, pareto_steps)
     for i in range(steps + 1):
         wc = i / steps
         wr = (1 - wc) * 0.5
         wt = (1 - wc) * 0.5
-        result = _solve_weighted(nodes, risk_scores, budget, wc, wt, wr)
-        pareto.append(
-            {
-                "weights": {"cost": round(wc, 2), "time": round(wt, 2), "risk": round(wr, 2)},
-                "total_cost": result["total_cost"],
-                "total_time": result["total_time"],
-                "risk_reduction": result["risk_reduction"],
-                "nodes_recovered": result["nodes_recovered"],
-            }
-        )
+        result = _solve_plan(nodes, risk_scores, budget, "balanced", wc, wt, wr, min_risk_floor_pct)
+        pareto.append({
+            "weights": {"cost": round(wc, 2), "time": round(wt, 2), "risk": round(wr, 2)},
+            "total_cost": result["total_cost"],
+            "total_time": result["total_time"],
+            "risk_reduction": result["risk_reduction"],
+            "relative_risk_reduction_pct": result["relative_risk_reduction_pct"],
+            "nodes_recovered": result["nodes_recovered"],
+            "solver_status": result["solver_status"],
+        })
 
     return {
         "balanced": balanced,
@@ -166,4 +245,6 @@ def multi_objective_optimize(
         "time_optimal": time_opt,
         "risk_optimal": risk_opt,
         "pareto_front": pareto,
+        "total_possible_risk_reduction": total_possible,
+        "min_risk_floor_pct": min_risk_floor_pct,
     }

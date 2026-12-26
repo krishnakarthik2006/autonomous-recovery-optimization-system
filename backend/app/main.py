@@ -96,13 +96,19 @@ class SimulationRequest(BaseModel):
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _build_graph(request_graph: SystemGraph) -> tuple[nx.DiGraph, list[str]]:
-    """Validate and build a NetworkX digraph. Raises HTTPException on bad input."""
+def _build_graph(request_graph: SystemGraph) -> tuple[nx.MultiGraph, list[str]]:
+    """
+    Validate and build a NetworkX MultiGraph.
+
+    MultiGraph is used instead of DiGraph because:
+      - Transmission lines carry power in both directions (undirected).
+      - Multiple circuits can connect the same two buses (multigraph).
+    """
     node_ids = [node.id for node in request_graph.nodes]
     if len(set(node_ids)) != len(node_ids):
         raise HTTPException(status_code=422, detail="Node IDs must be unique")
 
-    G = nx.DiGraph()
+    G = nx.MultiGraph()
     for node in request_graph.nodes:
         G.add_node(
             node.id,
@@ -120,24 +126,33 @@ def _build_graph(request_graph: SystemGraph) -> tuple[nx.DiGraph, list[str]]:
     for edge in request_graph.edges:
         if edge.source not in known_nodes or edge.target not in known_nodes:
             raise HTTPException(status_code=422, detail="Edges must reference existing nodes")
+        # add_edge on MultiGraph preserves each parallel circuit separately
         G.add_edge(edge.source, edge.target, capacity=edge.capacity, cost=edge.cost)
 
     return G, node_ids
 
 
-def _compute_risk_scores(G: nx.DiGraph, node_ids: list[str]) -> dict[str, float]:
+def _compute_risk_scores(G: nx.Graph, node_ids: list[str]) -> dict[str, float]:
     """
-    Compute per-node risk scores using the pre-trained ensemble model from
-    prediction.py (Random Forest + Gradient Boosting trained on RTS-GMLC data).
-
-    Falls back to a heuristic formula only when the graph has zero nodes.
-    This replaces the previous per-request LogisticRegression which was
-    retrained from scratch on each request using rule-generated labels.
+    Compute per-node risk scores using the pre-trained ensemble from prediction.py.
+    betweenness_centrality is computed on a simple-graph projection of G.
     """
     if not node_ids:
         return {}
 
-    centrality = nx.betweenness_centrality(G, weight="cost")
+    # Betweenness on a simple undirected projection (multigraph-safe)
+    if G.is_multigraph():
+        G_simple = nx.Graph()
+        G_simple.add_nodes_from(G.nodes)
+        for u, v, data in G.edges(data=True):
+            if not G_simple.has_edge(u, v):
+                G_simple.add_edge(u, v, cost=data.get("cost", 1))
+            else:
+                G_simple[u][v]["cost"] = min(G_simple[u][v]["cost"], data.get("cost", 1))
+    else:
+        G_simple = G
+
+    centrality = nx.betweenness_centrality(G_simple, weight="cost")
 
     nodes_list = [
         {
@@ -156,7 +171,7 @@ def _compute_risk_scores(G: nx.DiGraph, node_ids: list[str]) -> dict[str, float]
     return {p["node_id"]: p["failure_probability"] for p in predictions}
 
 
-def _nodes_as_dicts(G: nx.DiGraph, node_ids: list[str]) -> list[dict]:
+def _nodes_as_dicts(G: nx.Graph, node_ids: list[str]) -> list[dict]:
     return [{"id": nid, **G.nodes[nid]} for nid in node_ids]
 
 
@@ -240,7 +255,7 @@ def analyze(request: AnalysisRequest, db: Session = Depends(get_db)):
         for node in node_ids
     ]
     network_edges = [
-        {"source": s, "target": t, "cost": d["cost"], "capacity": d["capacity"]}
+        {"source": s, "target": t, "cost": d.get("cost", 1), "capacity": d.get("capacity", 0)}
         for s, t, d in G.edges(data=True)
     ]
 

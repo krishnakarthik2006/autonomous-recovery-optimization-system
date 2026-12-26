@@ -172,6 +172,8 @@ def evaluate_strategies(
         ]
         if not base_failed:
             rates = np.array([n.get("historical_failure_rate", 0.1) for n in nodes])
+            if rates.sum() == 0:
+                rates = np.ones(len(nodes))
             rates = rates / rates.sum()
             chosen = int(rng.choice(len(nodes), p=rates))
             base_failed = [nodes[chosen]["id"]]
