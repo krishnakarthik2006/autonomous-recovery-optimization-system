@@ -11,7 +11,7 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "recovery", "--password=recovery"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "${MYSQL_USER:-recovery}", "--password=${MYSQL_PASSWORD:-recovery}"]
       interval: 10s
       timeout: 5s
       retries: 10

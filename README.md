@@ -789,10 +789,11 @@ python -m pytest -v
 │
 ├── backend/
 │   ├── Dockerfile                  # python:3.12-slim, uvicorn on port 8000
-│   ├── alembic.ini                 # Alembic configuration
+│   ├── alembic.ini                 # Alembic configuration (URL set by env.py at runtime)
 │   ├── pytest.ini                  # pythonpath = . for test discovery
-│   ├── requirements.txt            # 13 pinned dependencies
+│   ├── requirements.txt            # 15 pinned dependencies
 │   ├── recovery.db                 # SQLite (local dev, gitignored)
+│   ├── schema_reference.sql        # Reference-only early schema design (not used by app)
 │   │
 │   ├── app/
 │   │   ├── __init__.py

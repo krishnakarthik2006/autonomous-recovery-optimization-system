@@ -332,7 +332,7 @@ function App() {
                       <td>{item.node}</td>
                       <td><Badge value={item.risk} /></td>
                       <td>{item.risk > 0.7 ? "Restore capacity and reroute traffic" : "Monitor and reinforce"}</td>
-                      <td>{item.estimated_cost}</td>
+                      <td>{item.cost ?? item.estimated_cost ?? "—"}</td>
                     </tr>
                   ))}
                 </tbody></table>
@@ -512,6 +512,9 @@ function App() {
                 {infraResult.cascade_from_top_risk_node && (
                   <section className="panel">
                     <div className="panel-heading"><div><p className="eyebrow">Cascade simulation</p><h2>Starting from: {infraResult.cascade_from_top_risk_node.initial_node}</h2></div></div>
+                    {infraResult.cascade_from_top_risk_node.model_note && (
+                      <p style={{fontSize:12,color:"#66827d",margin:"4px 0 10px"}}>{infraResult.cascade_from_top_risk_node.model_note}</p>
+                    )}
                     <div className="metrics" style={{ marginBottom: 12 }}>
                       <article><span>Total failed</span><strong>{infraResult.cascade_from_top_risk_node.total_failed}</strong></article>
                       <article><span>Failure fraction</span><strong>{pct(infraResult.cascade_from_top_risk_node.failure_fraction)}</strong></article>
@@ -654,6 +657,7 @@ function App() {
                     <div className="panel-heading"><div><p className="eyebrow">Distribution</p><h2>Unavailability percentiles</h2></div></div>
                     <dl className="kv-list">
                       <dt>Mean</dt><dd>{pct(simResult.unavailability.mean)}</dd>
+                      <dt>95% CI</dt><dd style={{fontSize:12,color:"#66827d"}}>{pct(simResult.unavailability.ci_lower_95)} – {pct(simResult.unavailability.ci_upper_95)}</dd>
                       <dt>Std dev</dt><dd>{pct(simResult.unavailability.std)}</dd>
                       <dt>P5</dt><dd>{pct(simResult.unavailability.p5)}</dd>
                       <dt>P50 (median)</dt><dd>{pct(simResult.unavailability.p50)}</dd>
