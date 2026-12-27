@@ -29,7 +29,7 @@ from dataclasses import dataclass
 
 import networkx as nx
 import numpy as np
-import pulp
+from .optimization import solve_recovery_ilp
 
 _RNG_SEED = 7
 
@@ -44,42 +44,9 @@ def _ilp_recovery_plan(
     risk_scores: dict[str, float],
     budget: float,
 ) -> list[str]:
-    """
-    Solve the integer linear programme on exactly the failed nodes.
-    Returns the list of node IDs selected for recovery.
-
-    Objective: maximise Σ x[n] × (risk[n] × 70 + priority[n] × 30)
-    Constraint: Σ x[n] × cost[n] ≤ budget
-    Constraint: Σ x[n] × resource_units[n] ≤ 1.5 × |failed|
-    """
-    if not failed_nodes:
-        return []
-
-    node_map = {n["id"]: n for n in nodes}
-    candidates = [n for n in nodes if n["id"] in set(failed_nodes)]
-    if not candidates:
-        return []
-
-    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in candidates}
-    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in candidates}
-    resources = {n["id"]: n.get("resource_units", 1.0) for n in candidates}
-
-    prob = pulp.LpProblem("sim_recovery", pulp.LpMaximize)
-    x = {n["id"]: pulp.LpVariable(f"x_{i}", cat="Binary") for i, n in enumerate(candidates)}
-
-    prob += pulp.lpSum(
-        x[n["id"]] * (risk_scores.get(n["id"], 0.0) * 70 + priorities[n["id"]] * 30)
-        for n in candidates
-    )
-    prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in candidates) <= budget
-    prob += pulp.lpSum(x[n["id"]] * resources[n["id"]] for n in candidates) <= 1.5 * len(candidates)
-
-    prob.solve(pulp.PULP_CBC_CMD(msg=False))
-
-    return [
-        n["id"] for n in candidates
-        if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5
-    ]
+    """Delegate to the shared ILP in optimization.py."""
+    selected, _ = solve_recovery_ilp(failed_nodes, nodes, risk_scores, budget)
+    return selected
 
 
 # ---------------------------------------------------------------------------

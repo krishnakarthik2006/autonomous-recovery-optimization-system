@@ -34,6 +34,60 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
+# Shared single-objective ILP — used by simulation.py and evaluation.py
+# ---------------------------------------------------------------------------
+
+def solve_recovery_ilp(
+    candidate_node_ids: list[str],
+    all_nodes: list[dict],
+    risk_scores: dict[str, float],
+    budget: float,
+) -> tuple[list[str], float]:
+    """
+    Single-objective ILP shared by simulation.py and evaluation.py.
+
+    Objective: maximise Σ x[n] × (risk[n] × 70 + priority[n] × 30)
+    subject to: Σ x[n] × cost[n] ≤ budget
+                Σ x[n] × resource_units[n] ≤ 1.5 × |candidates|
+
+    Returns (selected_node_ids, total_cost_spent).
+
+    This is intentionally simpler than _solve_plan() (no normalisation, no
+    min-risk floor) because it is used in a trial loop where speed matters
+    and the floor would change the problem across trials.
+    """
+    if not candidate_node_ids:
+        return [], 0.0
+
+    candidates = [n for n in all_nodes if n["id"] in set(candidate_node_ids)]
+    if not candidates:
+        return [], 0.0
+
+    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in candidates}
+    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in candidates}
+    resources = {n["id"]: n.get("resource_units", 1.0) for n in candidates}
+
+    prob = pulp.LpProblem("shared_ilp", pulp.LpMaximize)
+    x = {n["id"]: pulp.LpVariable(f"x_{i}", cat="Binary") for i, n in enumerate(candidates)}
+
+    prob += pulp.lpSum(
+        x[n["id"]] * (risk_scores.get(n["id"], 0.0) * 70 + priorities[n["id"]] * 30)
+        for n in candidates
+    )
+    prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in candidates) <= budget
+    prob += pulp.lpSum(x[n["id"]] * resources[n["id"]] for n in candidates) <= 1.5 * len(candidates)
+
+    prob.solve(pulp.PULP_CBC_CMD(msg=False))
+
+    selected = [
+        n["id"] for n in candidates
+        if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5
+    ]
+    spent = sum(costs[nid] for nid in selected)
+    return selected, spent
+
+
+# ---------------------------------------------------------------------------
 # Internal solver
 # ---------------------------------------------------------------------------
 

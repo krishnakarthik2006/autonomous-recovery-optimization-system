@@ -24,50 +24,8 @@ Key corrections from previous version
 from __future__ import annotations
 
 import numpy as np
-import pulp
 from scipy import stats
-
-
-# ---------------------------------------------------------------------------
-# ILP solver (actual optimized plan — shared with simulation.py)
-# ---------------------------------------------------------------------------
-
-def _ilp_recovery(
-    failed_node_ids: list[str],
-    all_nodes: list[dict],
-    risk_scores: dict[str, float],
-    budget: float,
-) -> tuple[list[str], float]:
-    """Return (selected_node_ids, budget_spent)."""
-    if not failed_node_ids:
-        return [], 0.0
-
-    candidates = [n for n in all_nodes if n["id"] in set(failed_node_ids)]
-    if not candidates:
-        return [], 0.0
-
-    costs = {n["id"]: max(1.0, n.get("demand", 1.0)) for n in candidates}
-    priorities = {n["id"]: n.get("recovery_priority", 0.5) for n in candidates}
-    resources = {n["id"]: n.get("resource_units", 1.0) for n in candidates}
-
-    prob = pulp.LpProblem("eval_ilp", pulp.LpMaximize)
-    x = {n["id"]: pulp.LpVariable(f"x_{i}", cat="Binary") for i, n in enumerate(candidates)}
-
-    prob += pulp.lpSum(
-        x[n["id"]] * (risk_scores.get(n["id"], 0.0) * 70 + priorities[n["id"]] * 30)
-        for n in candidates
-    )
-    prob += pulp.lpSum(x[n["id"]] * costs[n["id"]] for n in candidates) <= budget
-    prob += pulp.lpSum(x[n["id"]] * resources[n["id"]] for n in candidates) <= 1.5 * len(candidates)
-
-    prob.solve(pulp.PULP_CBC_CMD(msg=False))
-
-    selected = [
-        n["id"] for n in candidates
-        if pulp.value(x[n["id"]]) is not None and pulp.value(x[n["id"]]) > 0.5
-    ]
-    spent = sum(costs[nid] for nid in selected)
-    return selected, spent
+from .optimization import solve_recovery_ilp
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +139,7 @@ def evaluate_strategies(
 
         for strat in strategies:
             if strat == "optimized":
-                selected, spent = _ilp_recovery(failed_ids, nodes, risk_scores, budget)
+                selected, spent = solve_recovery_ilp(failed_ids, nodes, risk_scores, budget)
             else:
                 # Pass a fresh deterministic sub-rng per strategy so random ordering
                 # is reproducible but independent across strategies
@@ -226,7 +184,6 @@ def evaluate_strategies(
     # Paired comparisons: optimized vs each baseline
     opt_rr = np.array(per_trial["optimized"])
     paired_tests: list[dict] = []
-    optimized_wins_count: dict[str, int] = {}
 
     for strat in ["random", "highest_risk_first", "lowest_cost_first"]:
         base_rr = np.array(per_trial[strat])
@@ -237,8 +194,6 @@ def evaluate_strategies(
         wins = int(np.sum(opt_rr > base_rr))
         losses = int(np.sum(opt_rr < base_rr))
         ties = n_trials - wins - losses
-
-        optimized_wins_count[strat] = wins
 
         paired_tests.append({
             "baseline": strat,

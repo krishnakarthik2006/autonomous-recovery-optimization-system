@@ -316,7 +316,21 @@ def predict_node_failures(request: AnalysisRequest):
     Returns per-node failure_probability and predicted_failure flag.
     """
     G, node_ids = _build_graph(request.graph)
-    centrality = nx.betweenness_centrality(G, weight="cost") if node_ids else {}
+    if not node_ids:
+        return {"predictions": [], "overall_failure_probability": 0.0, "high_risk_nodes": []}
+    # Reuse _compute_risk_scores which already does the correct simple-graph projection
+    # Then call predict_failures with the same projected centrality
+    if G.is_multigraph():
+        G_simple = nx.Graph()
+        G_simple.add_nodes_from(G.nodes)
+        for u, v, data in G.edges(data=True):
+            if not G_simple.has_edge(u, v):
+                G_simple.add_edge(u, v, cost=data.get("cost", 1))
+            else:
+                G_simple[u][v]["cost"] = min(G_simple[u][v]["cost"], data.get("cost", 1))
+    else:
+        G_simple = G
+    centrality = nx.betweenness_centrality(G_simple, weight="cost")
     nodes_list = [
         {
             "id": nid,

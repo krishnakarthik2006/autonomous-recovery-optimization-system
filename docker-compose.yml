@@ -20,7 +20,7 @@ services:
   backend:
     build: ./backend
     environment:
-      DATABASE_URL: mysql+pymysql://recovery:recovery@mysql:3306/recovery
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-recovery}:${MYSQL_PASSWORD:-recovery}@mysql:3306/${MYSQL_DATABASE:-recovery}
     ports:
       - "8000:8000"
     depends_on:
