@@ -483,7 +483,7 @@ function App() {
                           <td>{fmt(m.betweenness, 3)}</td>
                           <td>{fmt(m.closeness, 3)}</td>
                           <td>{fmt(m.eigenvector, 3)}</td>
-                          <td>{m.degree_total}</td>
+                          <td>{m.degree}</td>
                         </tr>
                       ))}
                     </tbody></table>
@@ -500,8 +500,11 @@ function App() {
                       <dd>{infraResult.bottlenecks.bridge_edges.map((e) => e.join("→")).join(", ") || "none"}</dd>
                       <dt>Min-cut edges</dt>
                       <dd>{infraResult.bottlenecks.min_cut_edges.map((e) => e.join("→")).join(", ") || "none"}</dd>
-                      <dt>Min-cut value</dt>
-                      <dd>{infraResult.bottlenecks.min_cut_value}</dd>
+                      <dt>Min-cut value (MW)</dt>
+                      <dd>{infraResult.bottlenecks.min_cut_value_mw ?? "—"}</dd>
+                      {infraResult.bottlenecks.note && (
+                        <><dt>Note</dt><dd style={{fontSize:11,color:"#66827d"}}>{infraResult.bottlenecks.note}</dd></>
+                      )}
                     </dl>
                   </article>
                 </section>
@@ -554,12 +557,18 @@ function App() {
                     return (
                       <article className="panel" key={planKey}>
                         <div className="panel-heading"><div><p className="eyebrow">Plan</p><h2>{labels[planKey]}</h2></div></div>
+                        {plan.infeasibility_note && (
+                          <p style={{fontSize:12,color:"#c03b29",margin:"8px 0 0"}}>{plan.infeasibility_note}</p>
+                        )}
                         <dl className="kv-list">
+                          <dt>Status</dt><dd><span className={plan.solver_status === "Optimal" ? "risk" : "risk high"}>{plan.solver_status ?? "—"}</span></dd>
                           <dt>Nodes recovered</dt><dd>{plan.nodes_recovered}</dd>
                           <dt>Total cost</dt><dd>{fmt(plan.total_cost)}</dd>
                           <dt>Total time</dt><dd>{fmt(plan.total_time)}</dd>
                           <dt>Risk reduction</dt><dd>{fmt(plan.risk_reduction, 1)}</dd>
-                          <dt>Selected</dt><dd>{plan.selected.map((s) => s.node).join(", ") || "none"}</dd>
+                          <dt>Relative reduction</dt><dd>{fmt(plan.relative_risk_reduction_pct, 1)}%</dd>
+                          <dt>Budget used</dt><dd>{plan.budget_utilization != null ? pct(plan.budget_utilization) : "—"}</dd>
+                          <dt>Selected</dt><dd>{(plan.selected || []).map((s) => s.node).join(", ") || "none"}</dd>
                         </dl>
                       </article>
                     );
@@ -868,11 +877,15 @@ function App() {
           <section className="panel">
             <div className="panel-heading"><div><p className="eyebrow">Saved runs</p><h2>Recent analysis</h2></div></div>
             {runs.length ? (
-              <table><thead><tr><th>Run</th><th>Name</th><th>Risk score</th><th>Status</th></tr></thead><tbody>
+              <table><thead><tr><th>Run</th><th>Name</th><th>Risk score</th><th>Date</th><th>Status</th></tr></thead><tbody>
                 {runs.map((run) => (
                   <tr key={run.id} className="click-row" onClick={() => openRun(run.id)}>
-                    <td>#{run.id}</td><td>{run.name}</td>
+                    <td>#{run.id}</td>
+                    <td>{run.name}</td>
                     <td><Badge value={run.score} /></td>
+                    <td style={{fontSize:12,color:"#66827d"}}>
+                      {run.created_at ? new Date(run.created_at).toLocaleString() : "—"}
+                    </td>
                     <td>{run.status}</td>
                   </tr>
                 ))}
@@ -896,30 +909,77 @@ function ModelMetrics() {
   }, []);
 
   if (!info) return null;
-  const fmt = (v, d = 4) => (v == null ? "—" : Number(v).toFixed(d));
+  const f = (v, d = 4) => (v == null ? "—" : Number(v).toFixed(d));
 
   return (
-    <section className="panel" style={{ marginTop: 12 }}>
-      <div className="panel-heading"><div><p className="eyebrow">Pre-trained model</p><h2>Ensemble model evaluation</h2></div></div>
-      <section className="metrics" style={{ marginBottom: 12 }}>
-        <article><span>Accuracy</span><strong>{fmt(info.accuracy)}</strong></article>
-        <article><span>Precision</span><strong>{fmt(info.precision)}</strong></article>
-        <article><span>Recall</span><strong>{fmt(info.recall)}</strong></article>
-        <article><span>ROC-AUC</span><strong>{fmt(info.roc_auc)}</strong></article>
-      </section>
-      <div className="panel-heading"><div><p className="eyebrow">Feature importance (Random Forest)</p></div></div>
-      <div className="bar-chart">
-        {Object.entries(info.feature_importances).map(([feat, imp]) => (
-          <div className="bar-row" key={feat}>
-            <span style={{ fontSize: 11 }}>{feat.replace(/_/g, " ")}</span>
-            <div className="bar-track">
-              <div className="bar-fill" style={{ width: `${imp * 100}%` }} />
+    <>
+      {/* Honest framing banner */}
+      {info.module_description && (
+        <section className="panel" style={{ marginTop: 12, background: "#fffbeb", borderColor: "#fcd34d" }}>
+          <p style={{ margin: 0, fontSize: 13, color: "#92400e" }}>
+            <strong>Model framing: </strong>{info.module_description}
+          </p>
+        </section>
+      )}
+
+      <section className="panel" style={{ marginTop: 12 }}>
+        <div className="panel-heading"><div><p className="eyebrow">Scenario-trained model</p><h2>Ensemble evaluation</h2></div></div>
+        <section className="metrics" style={{ marginBottom: 12 }}>
+          <article><span>Accuracy</span><strong>{f(info.accuracy)}</strong></article>
+          <article><span>ROC-AUC</span><strong>{f(info.roc_auc)}</strong></article>
+          <article><span>PR-AUC</span><strong>{f(info.pr_auc)}</strong></article>
+          <article><span>F1</span><strong>{f(info.f1)}</strong></article>
+        </section>
+        <dl className="kv-list" style={{ marginBottom: 12 }}>
+          <dt>Data source</dt><dd style={{fontSize:12}}>{info.data_source}</dd>
+          <dt>Split method</dt><dd style={{fontSize:12}}>{info.split_method}</dd>
+          <dt>SMOTE applied</dt><dd>{info.smote_applied ? "Yes" : "No"}</dd>
+          <dt>Calibrated</dt><dd>{info.calibrated ? "Yes" : "No"}</dd>
+          <dt>Threshold</dt><dd>{f(info.classification_threshold)}</dd>
+          <dt>Positive rate (train / test)</dt>
+          <dd>{f(info.positive_class_rate_train)} / {f(info.positive_class_rate_test)}</dd>
+        </dl>
+
+        <div className="panel-heading"><div><p className="eyebrow">Feature importance (Random Forest)</p></div></div>
+        <div className="bar-chart">
+          {Object.entries(info.feature_importances).map(([feat, imp]) => (
+            <div className="bar-row" key={feat}>
+              <span style={{ fontSize: 11 }}>{feat.replace(/_/g, " ")}</span>
+              <div className="bar-track">
+                <div className="bar-fill" style={{ width: `${imp * 100}%` }} />
+              </div>
+              <strong>{f(imp, 3)}</strong>
             </div>
-            <strong>{fmt(imp, 3)}</strong>
-          </div>
-        ))}
-      </div>
-    </section>
+          ))}
+        </div>
+      </section>
+
+      {/* Baseline comparison */}
+      {info.baseline_comparison && (
+        <section className="panel" style={{ marginTop: 12 }}>
+          <div className="panel-heading"><div><p className="eyebrow">Baseline comparison</p><h2>Ensemble vs. simpler models</h2></div></div>
+          <table><thead><tr><th>Model</th><th>Accuracy</th><th>F1</th><th>ROC-AUC</th><th>PR-AUC</th></tr></thead><tbody>
+            {Object.entries(info.baseline_comparison).map(([name, m]) => (
+              <tr key={name}>
+                <td>{name.replace(/_/g, " ")}</td>
+                <td>{f(m.accuracy)}</td>
+                <td>{f(m.f1)}</td>
+                <td>{m.roc_auc != null ? f(m.roc_auc) : "—"}</td>
+                <td>{m.pr_auc != null ? f(m.pr_auc) : "—"}</td>
+              </tr>
+            ))}
+            {/* Ensemble row for comparison */}
+            <tr className="highlight-row">
+              <td><strong>ensemble (this model)</strong></td>
+              <td>{f(info.accuracy)}</td>
+              <td>{f(info.f1)}</td>
+              <td>{f(info.roc_auc)}</td>
+              <td>{f(info.pr_auc)}</td>
+            </tr>
+          </tbody></table>
+        </section>
+      )}
+    </>
   );
 }
 

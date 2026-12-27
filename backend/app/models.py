@@ -1,4 +1,6 @@
-from sqlalchemy import JSON, Column, Float, Integer, String
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, Column, DateTime, Float, Integer, String
 
 from .database import Base
 
@@ -11,3 +13,8 @@ class AnalysisRun(Base):
     status = Column(String(32), nullable=False, default="completed")
     score = Column(Float, nullable=False)
     result = Column(JSON, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )

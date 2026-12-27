@@ -4,7 +4,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 import numpy as np
 import networkx as nx
-import pulp
 
 from .database import engine, get_db
 from .models import AnalysisRun, Base
@@ -212,27 +211,26 @@ def analyze(request: AnalysisRequest, db: Session = Depends(get_db)):
         if risk_scores[node] >= 0.5
     ]
 
-    # PuLP recovery plan (original single-objective)
-    optimization = pulp.LpProblem("recovery_plan", pulp.LpMaximize)
-    selected = {node: pulp.LpVariable(f"recover_{i}", cat="Binary") for i, node in enumerate(node_ids)}
-    optimization += pulp.lpSum(
-        selected[node] * (risk_scores[node] * 70 + G.nodes[node]["recovery_priority"] * 30)
-        for node in node_ids
+    # Use the balanced plan from the shared multi-objective optimizer
+    # so /api/analyze is consistent with /api/optimization/multi-objective
+    nodes_list = _nodes_as_dicts(G, node_ids)
+    opt_result = multi_objective_optimize(
+        nodes=nodes_list,
+        risk_scores=risk_scores,
+        budget=request.budget,
+        pareto_steps=5,
     )
-    optimization += pulp.lpSum(
-        selected[node] * max(1.0, G.nodes[node]["demand"]) for node in node_ids
-    ) <= request.budget
-    optimization.solve(pulp.PULP_CBC_CMD(msg=False))
+    balanced_plan = opt_result["balanced"]
 
     recovery_plan = [
         {
-            "node": node,
-            "risk": round(risk_scores[node], 3),
-            "estimated_cost": round(max(1.0, G.nodes[node]["demand"]), 2),
-            "priority": round(G.nodes[node]["recovery_priority"], 3),
+            "node": item["node"],
+            "risk": item["risk"],
+            "estimated_cost": item["cost"],
+            "priority": item["priority"],
+            "relative_risk_reduction_pct": balanced_plan.get("relative_risk_reduction_pct", 0),
         }
-        for node in node_ids
-        if pulp.value(selected[node]) is not None and pulp.value(selected[node]) > 0.5
+        for item in balanced_plan.get("selected", [])
     ]
     recovery_plan.sort(key=lambda item: item["risk"], reverse=True)
 
@@ -285,7 +283,8 @@ def analyze_and_save(request: AnalysisRequest, name: AnalysisName, db: Session =
 def list_runs(limit: int = 20, db: Session = Depends(get_db)):
     runs = db.query(AnalysisRun).order_by(AnalysisRun.id.desc()).limit(max(1, min(limit, 100))).all()
     return [
-        {"id": run.id, "name": run.name, "status": run.status, "score": run.score}
+        {"id": run.id, "name": run.name, "status": run.status, "score": run.score,
+         "created_at": run.created_at.isoformat() if run.created_at else None}
         for run in runs
     ]
 
@@ -295,7 +294,9 @@ def get_run(run_id: int, db: Session = Depends(get_db)):
     run = db.get(AnalysisRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Analysis run not found")
-    return {"id": run.id, "name": run.name, "status": run.status, "score": run.score, "result": run.result}
+    return {"id": run.id, "name": run.name, "status": run.status, "score": run.score,
+            "created_at": run.created_at.isoformat() if run.created_at else None,
+            "result": run.result}
 
 
 # ---------------------------------------------------------------------------

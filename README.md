@@ -1,8 +1,9 @@
 # Autonomous Recovery and Optimization System
 
-A full-stack infrastructure resilience platform built on real power-system data. It ingests the **RTS-GMLC 73-bus IEEE reliability test system** and the **Grid2Op IEEE case-14 sandbox**, trains a failure prediction ensemble on real generator outage statistics, identifies structural bottlenecks through graph analysis, plans budget-constrained recovery with a multi-objective integer linear programme, runs Monte Carlo disruption simulations, and produces statistically validated comparisons between recovery strategies — with paired t-tests and 95% confidence intervals as measurable proof that the optimized plan outperforms greedy baselines.
+A full-stack infrastructure resilience platform built on real power-system data. It ingests the **RTS-GMLC 73-bus IEEE reliability test system** and the **Grid2Op IEEE case-14 sandbox**, trains a scenario-based risk scoring ensemble on real generator outage statistics (FOR, MTTR, MTTF), identifies structural bottlenecks through graph analysis on an undirected multigraph, plans budget-constrained recovery with a multi-objective integer linear programme, runs Monte Carlo disruption simulations, and produces statistically validated comparisons between recovery strategies — with paired t-tests and 95% confidence intervals as measurable evidence.
 
 > **Notice:** All outputs are informational. The system does not execute infrastructure changes.
+> **Model framing:** Module 1 is a *scenario-trained risk scoring* model. Training labels are Bernoulli draws derived from RTS-GMLC forced-outage rates, not observed historical outage events. Output scores are relative risk proxies, not calibrated real-world failure probabilities.
 
 ---
 
@@ -63,23 +64,29 @@ The backend depends on the MySQL service passing a health check before starting,
 - Full interactive Swagger UI at `/docs`.
 
 ### Module 1 — Network Failure Prediction
-- Random Forest + Gradient Boosting ensemble trained on **790 real labelled observations** derived from RTS-GMLC generator statistics (forced outage rates, MTTR, MTTF values across 158 generators).
-- Train/test split is **scenario-based by generator group**, not random row shuffle, so test metrics reflect held-out generators not seen during training.
-- Adaptive classification threshold based on actual positive class rate (≈6.7%) to handle the realistic class imbalance of power-system failure data.
-- Reports: accuracy 0.7812 (95% CI: 0.7123–0.8438), ROC-AUC 0.5485, data source, split method, threshold, and feature importances.
+- **Scenario-trained risk scoring** — not real-world failure prediction. Training labels are Bernoulli draws from RTS-GMLC forced-outage rates (FOR). Output is a relative risk score, not a calibrated failure probability.
+- Random Forest + Gradient Boosting ensemble, calibrated with isotonic regression.
+- 790 scenario observations from 158 RTS-GMLC generators using real FOR, MTTR, MTTF.
+- Six consistent features used in both training and prediction: utilization, betweenness centrality, recovery priority, historical failure rate, normalized response time, normalized error rate.
+- Baseline comparison against DummyClassifier, LogisticRegression, standalone RF, standalone GB.
+- SMOTE oversampling on the training fold only. Threshold tuned by maximising F1 on a held-out validation fold.
+- Reports: accuracy with 95% CI, ROC-AUC, PR-AUC, feature importances, baseline comparison table.
 
 ### Module 2 — Critical Infrastructure Analysis
-- Betweenness, closeness, eigenvector, and degree centrality per node.
-- Structural bottleneck detection: articulation points, bridge edges, minimum-cut edges.
-- Cascading failure simulation — iterative propagation from any set of initial failed nodes with configurable propagation threshold.
-- Network resilience summary: weak/strong connectivity, graph density, average shortest path, average redundancy.
-- Validated against the real RTS-GMLC 73-bus topology (8,550 MW demand, 17,986 MW capacity) via `/api/datasets/rts-gmlc`.
+- Graph is modelled as an **undirected multigraph** (`nx.MultiGraph`) — transmission lines carry power in both directions and multiple circuits between the same buses are preserved as separate edges.
+- Four centrality measures per node: betweenness, closeness, eigenvector, degree.
+- Structural bottleneck detection: articulation points, bridge edges, **capacity-weighted minimum cut** (Dinitz max-flow, not edge count).
+- **Capacity-overload cascading failure model** — each round recalculates effective capacity after neighbour failures and tracks generation-demand imbalance. Assumptions and limitations are documented in the `model_note` field of every cascade response.
+- Network resilience summary: connectivity, density, average shortest path, average redundancy, capacity headroom.
+- Validated against the real RTS-GMLC 73-bus topology via `GET /api/datasets/rts-gmlc`.
 
 ### Module 3 — Multi-Objective Recovery Optimization
 - Integer linear programme minimising cost and recovery time while maximising risk reduction simultaneously.
-- Resource constraint: total resource units ≤ 1.5 × number of candidate nodes (models limited recovery crew availability).
-- Returns four named plans: balanced, cost-optimal, time-optimal, risk-optimal.
+- **Minimum risk-reduction floor** (default 30%): cost-optimal and time-optimal plans must achieve meaningful risk reduction, preventing empty plans.
+- Infeasible plans reported explicitly with `infeasibility_note` rather than silently returning empty.
+- Returns four named plans with `solver_status`, `relative_risk_reduction_pct`, and `budget_utilization`.
 - Pareto sweep across weight combinations exposing the full cost–time–risk trade-off surface.
+- **`/api/analyze` uses the balanced plan from this optimizer**, keeping all endpoints consistent.
 
 ### Module 4 — What-if Simulation (Monte Carlo)
 - Three disruption types: random disruption (failure probability driven by real `historical_failure_rate` / RTS-GMLC FOR — **not** the model risk score, keeping disruption independent of model output), targeted attack, cascading failure.
@@ -303,9 +310,9 @@ datasets/
 |---|---|---|
 | **RTS-GMLC** | IEEE Reliability Test System — Grid Modernization Lab Consortium. 73-bus power system with 120 transmission lines, 158 generators. Contains forced outage rates (FOR), mean time to repair (MTTR Hr), mean time to failure (MTTF Hr), thermal limits, and hourly time series for load, wind, PV, and reserves. | Modules 1, 2, 3, 4, 5 |
 | **Grid2Op case-14** | IEEE case-14 sandbox in pandapower JSON format from the L2RPN competition. 14 buses, 15 lines, generator and load data, power flow results. | Module 2, topology validation |
-| **SNAP email-Eu-core** | Stanford SNAP email communication network (986 nodes, 25,571 edges). Reference benchmark for graph algorithm validation. | Module 2 (reference) |
-| **SNAP facebook** | Stanford SNAP Facebook social graph (4,039 nodes, 88,234 edges). Large-scale graph algorithm benchmark. | Module 2 (reference) |
-| **NetworkRepository karate** | Zachary's karate club graph (34 nodes). Classic small-world network for algorithm sanity checking. | Module 2 (reference) |
+| **SNAP email-Eu-core** | Stanford SNAP email communication network. Present in the repo for future reference; not currently used by any module. |
+| **SNAP facebook** | Stanford SNAP Facebook social graph. Present in the repo for future reference; not currently used by any module. |
+| **NetworkRepository karate** | Zachary's karate club graph. Present in the repo for future reference; not currently used by any module. |
 
 ### How the datasets are used in code
 
@@ -735,12 +742,13 @@ cd backend
 python -m pytest -v
 ```
 
-**21 tests, all passing.**
+**39 tests, 3 files, all passing.**
 
 | File | Tests | Coverage |
 |---|---|---|
-| `tests/test_api.py` | 4 | Health check; graph analysis (3-node 2-edge graph); duplicate node ID rejection (422); unknown edge node rejection (422) |
-| `tests/test_modules.py` | 17 | Prediction model info; per-node prediction; infrastructure analysis (centrality, bottlenecks, resilience, cascade); custom cascade; unknown-node cascade validation; multi-objective optimization (4 plans + Pareto); Monte Carlo random/targeted/cascading; 12-scenario comparison with ILP flag; strategy evaluation (paired tests, CI, win counts, verdict); dataset status; RTS-GMLC graph load (73 nodes, 120 edges); Grid2Op graph load; prediction model uses real RTS-GMLC data; scenario comparison has ILP flag; evaluation has paired tests |
+| `tests/test_api.py` | 4 | Health check; graph analysis; duplicate node ID rejection (422); unknown edge node rejection (422) |
+| `tests/test_modules.py` | 28 | Prediction (honest framing, baselines, feature consistency, bounded probabilities); Infrastructure (bidirectional edges, parallel circuits, known-graph min-cut 30 MW, cascade `model_note`); Optimization (non-empty plans, solver status, zero-budget infeasibility); Simulation (random/targeted/cascading, zero-failure-rate floor, 95% CI present); Evaluation (identical scenarios, paired tests, CI, verdict); Datasets (status, RTS-GMLC 73 nodes, Grid2Op 14 nodes, ILP flag) |
+| `tests/test_persistence.py` | 7 | Run creation, retrieval by ID, appearance in list, newest-first ordering, `created_at` timestamp, 404 for missing run, required result fields |
 
 ---
 
@@ -806,7 +814,8 @@ python -m pytest -v
 │   │
 │   └── tests/
 │       ├── test_api.py             # 4 core API tests
-│       └── test_modules.py         # 17 module + dataset tests
+│       ├── test_modules.py         # 28 module + dataset tests
+│       └── test_persistence.py     # 7 database persistence tests
 │
 └── frontend/
     ├── Dockerfile                  # node:20-alpine build → nginx:1.27-alpine serve
